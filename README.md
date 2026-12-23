@@ -17,7 +17,7 @@ README.md
 
 ## 快速开始（直接运行）
 
-1. 在 [Releases](../../releases) 下载 `BTX.exe` 双击运行（Windows 7 SP1 需 .NET Framework 4.6.1+；Windows 10/11 系统自带）。
+1. 在 [Releases](https://github.com/bdaskgmd/BTX/releases) 下载 `BTX.exe` 双击运行（Windows 7 SP1 需 .NET Framework 4.6.1+；Windows 10/11 系统自带）。
 2. 新建会话默认 `RuntimeMode = 本机 CLI`，直接启动本机已安装并登录的 Claude Code / Codex CLI，**会消耗当前本机账号的真实模型额度**（单轮通常约 $0.002–0.01）。
 3. 会话内可切换为「演示沙盒」体验纯本地状态机，沙盒输出明确标注「演示沙盒 · 非真实 CLI 输出」，绝不伪装真实模型结果。
 4. 本地数据保存在 `%USERPROFILE%\.btx\`（`state.json`、`ui.cfg`、`exports\`）。
