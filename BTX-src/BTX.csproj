@@ -93,6 +93,7 @@
     <Compile Include="Engine.Runtime.cs" />
 
     <Compile Include="CliRuntime.cs" />
+    <Compile Include="AiBrain.cs" />
 
     <Compile Include="CoreLogic.cs" />
 
@@ -110,7 +111,7 @@
 
     <Compile Include="MainForm.Shell.cs" />
 
-    <Compile Include="SelfTestHarness.cs" />
+    <Compile Include="SelfTestHarness.cs" />
     <Compile Include="Program.cs" />
 
   </ItemGroup>

@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
@@ -29,6 +30,19 @@ namespace BTX
         private double clockAccumSec = 0;
         private double autoSaveAccumSec = 0;
         private double automationCheckAccumSec = 0;
+
+        // ---- Real AI brain plumbing: HandToBot -> Task.Run(AiBrain.AskBot) -> ConcurrentQueue -> Tick() on UI thread ----
+        public sealed class BotBrainJob
+        {
+            public string ChannelId = "";
+            public string Prompt = "";
+            public AiBrainResult Result;
+        }
+        private readonly ConcurrentQueue<BotBrainJob> botBrainDone = new ConcurrentQueue<BotBrainJob>();
+        private readonly Dictionary<string, Queue<string>> botPendingPrompts = new Dictionary<string, Queue<string>>();
+
+        // Label of the brain that will answer the next BTX Bot message (for headers / thinking bubble).
+        public string AiBrainLabel() { return AiBrain.StatusLabel(State.Ai); }
 
         // ---------------------------------------------------------------------
         // Persistence with schema migration & per-Host schedules/settings
@@ -69,6 +83,29 @@ namespace BTX
             if (st.WorkspacePaths == null) st.WorkspacePaths = new List<string>();
             if (string.IsNullOrEmpty(st.InterfaceMode)) st.InterfaceMode = "New";
             if (st.MaxBudgetPerTurnUsd <= 0) st.MaxBudgetPerTurnUsd = 1.0;
+
+            // Real AI brain config (older state files predate it)
+            if (st.Ai == null) st.Ai = new AiConfig();
+            st.Ai.Mode = AiBrain.NormalizeMode(st.Ai.Mode);
+            if (string.IsNullOrEmpty(st.Ai.CliEngine)) st.Ai.CliEngine = "Claude Code";
+            if (st.Ai.CliModel == null) st.Ai.CliModel = "haiku";
+            if (string.IsNullOrEmpty(st.Ai.ApiBaseUrl)) st.Ai.ApiBaseUrl = "https://api.openai.com/v1";
+            if (st.Ai.ApiKey == null) st.Ai.ApiKey = "";
+            if (st.Ai.ApiModel == null) st.Ai.ApiModel = "";
+            if (st.Ai.LastStatus == null) st.Ai.LastStatus = "";
+            if (st.Ai.LastModel == null) st.Ai.LastModel = "";
+            if (st.Ai.LastError == null) st.Ai.LastError = "";
+            // App restart recovery: a pending Bot "thinking" state cannot survive relaunch (no background task exists anymore).
+            if (st.Channels != null)
+            {
+                foreach (Channel c in st.Channels)
+                {
+                    if (c.BotThinking || c.BotThinkingSinceTicks > 0)
+                    {
+                        c.BotThinking = false; c.BotThinkingSinceTicks = 0; c.BotThinkingPrompt = "";
+                    }
+                }
+            }
 
             foreach (SpaceInfo sp in st.Spaces)
             {
@@ -920,6 +957,7 @@ namespace BTX
             DrainCliInbox();
 
             bool dirty = false;
+            if (DrainBotBrain()) dirty = true; // apply finished AI brain results / animate thinking dots / watchdog
             foreach (Session s in State.Sessions.ToList())
             {
                 if (s.Kind != "session") continue;
@@ -1718,9 +1756,295 @@ namespace BTX
                 State.Channels.Add(ch);
             }
 
-            // Work item note assignment ("bot" vs comment only handled by caller via HandToWorkItemNote)
+            // Record the user's message on the UI thread first; the reply is produced asynchronously by the REAL AI brain.
             ch.Messages.Add(new ChatMessage { Sender = State.ActiveMemberName, Kind = "user", Text = prompt, TimeText = DateTime.Now.ToString("HH:mm") });
             ch.Unread = 0;
+
+            if (ch.BotThinking)
+            {
+                // One prompt in flight per channel; later messages queue and run in order once the brain answers.
+                Queue<string> q;
+                if (!botPendingPrompts.TryGetValue(ch.Id, out q)) { q = new Queue<string>(); botPendingPrompts[ch.Id] = q; }
+                q.Enqueue(prompt);
+                ch.LastPreview = "排队中（AI 正在思考上一条）：" + (prompt.Length > 18 ? prompt.Substring(0, 18) + "…" : prompt);
+            }
+            else
+            {
+                StartBotBrain(ch, prompt, sp);
+            }
+            Save();
+            NotifyChanged();
+            return created;
+        }
+
+        // Kick off the real AI brain off the UI thread. The background task ONLY reads an immutable config snapshot + prompt strings
+        // and enqueues the typed result; Tick() applies it on the UI thread (same thread contract as CLI streaming).
+        private void StartBotBrain(Channel ch, string prompt, SpaceInfo sp)
+        {
+            if (ch == null) return;
+            if (State.Ai == null) State.Ai = new AiConfig();
+            ch.BotThinking = true;
+            ch.BotThinkingSinceTicks = DateTime.Now.Ticks;
+            ch.BotThinkingPrompt = prompt;
+            ch.LastPreview = "BTX Bot 正在思考…";
+            AiConfig snap = AiBrain.Clone(State.Ai);
+            string sysPrompt, userPrompt;
+            AiBrain.BuildBotPrompt(snap, State, sp ?? GetCurrentSpace(), ch, prompt, out sysPrompt, out userPrompt);
+            string chId = ch.Id;
+            Task.Run(() =>
+            {
+                AiBrainResult res;
+                try { res = AiBrain.AskBot(snap, sysPrompt, userPrompt); }
+                catch (Exception ex) { res = AiBrain.Fail("调度大脑异常：" + ex.Message); }
+                if (res == null) res = AiBrain.Fail("调度大脑返回空结果");
+                botBrainDone.Enqueue(new BotBrainJob { ChannelId = chId, Prompt = prompt, Result = res });
+            });
+        }
+
+        // UI thread only (called at the top of Tick): drain finished brain jobs, apply them, run the thinking watchdog,
+        // and keep the frame dirty while any channel is still thinking (so the dots animate).
+        private bool DrainBotBrain()
+        {
+            bool changed = false;
+            BotBrainJob job;
+            while (botBrainDone.TryDequeue(out job))
+            {
+                try { ApplyBotBrainJob(job); }
+                catch (Exception ex)
+                {
+                    try { ApplyBotBrainFailure(job, "应用调度结果异常：" + ex.Message); } catch { }
+                }
+                changed = true;
+            }
+            int watchdogSec = AiBrain.BrainWatchdogSec;
+            foreach (Channel c in State.Channels)
+            {
+                if (!c.BotThinking) continue;
+                changed = true; // animate the thinking dots while waiting
+                if (c.BotThinkingSinceTicks > 0 && (DateTime.Now.Ticks - c.BotThinkingSinceTicks) > TimeSpan.TicksPerSecond * watchdogSec)
+                {
+                    string msg = "AI 调度超时（超过 " + watchdogSec + " 秒未返回）";
+                    ApplyBotBrainFailure(new BotBrainJob { ChannelId = c.Id, Prompt = c.BotThinkingPrompt ?? "", Result = AiBrain.Fail(msg) }, msg);
+                }
+            }
+            return changed;
+        }
+
+        private void ApplyBotBrainJob(BotBrainJob job)
+        {
+            if (job == null) return;
+            Channel ch = State.Channels.FirstOrDefault(c => c.Id == job.ChannelId);
+            AiBrainResult r = job.Result ?? AiBrain.Fail("无返回");
+            if (State.Ai == null) State.Ai = new AiConfig();
+            AiConfig ai = State.Ai;
+            ai.Calls++;
+            ai.LastLatencyMs = r.LatencyMs;
+            if (!string.IsNullOrEmpty(r.Engine)) ai.LastModel = r.Engine;
+
+            if (!r.Ok)
+            {
+                ApplyBotBrainFailure(job, r.Error);
+                return;
+            }
+
+            ai.LastError = "";
+            ai.LastStatus = DateTime.Now.ToString("HH:mm:ss") + " · " + (r.Engine ?? "") + " · " + Math.Max(0, r.LatencyMs) + " ms" + (r.CostUsd > 0 ? " · $" + r.CostUsd.ToString("0.0000", System.Globalization.CultureInfo.InvariantCulture) : "");
+            if (ch == null) return;
+            ch.BotThinking = false; ch.BotThinkingSinceTicks = 0; ch.BotThinkingPrompt = "";
+
+            string intent = (r.Intent ?? "chat").ToLowerInvariant();
+            if (intent == "schedule" && r.ScheduleIntervalMinutes > 0) ApplyBotSchedule(ch, job.Prompt, r);
+            else if (intent == "dispatch" && r.Tasks != null && r.Tasks.Count > 0) ApplyBotDispatch(ch, job.Prompt, r);
+            else ApplyBotChat(ch, r);
+
+            ContinueBotPending(ch);
+        }
+
+        private void ApplyBotChat(Channel ch, AiBrainResult r)
+        {
+            string reply = string.IsNullOrWhiteSpace(r.Reply) ? "（模型未返回文字回复）" : r.Reply.Trim();
+            ch.Messages.Add(new ChatMessage { Sender = "BTX Bot", Kind = "bot", TimeText = DateTime.Now.ToString("HH:mm"), Text = reply, Brain = r.Engine ?? "" });
+            ch.LastPreview = "BTX Bot：" + (reply.Length > 24 ? reply.Substring(0, 24) + "…" : reply);
+        }
+
+        private void ApplyBotSchedule(Channel ch, string originalPrompt, AiBrainResult r)
+        {
+            SpaceInfo spc = State.Spaces.FirstOrDefault(x => x.Id == (ch.SpaceId ?? "local")) ?? GetCurrentSpace();
+            int interval = CoreLogic.ClampInterval(r.ScheduleIntervalMinutes);
+            string taskText = string.IsNullOrWhiteSpace(r.SchedulePrompt) ? originalPrompt : r.SchedulePrompt.Trim();
+            string name = string.IsNullOrWhiteSpace(r.ScheduleName) ? (taskText.Length > 14 ? taskText.Substring(0, 14) + "…" : taskText) : r.ScheduleName.Trim();
+            if (name.Length > 18) name = name.Substring(0, 18) + "…";
+            Automation au = new Automation
+            {
+                Id = "au-" + Guid.NewGuid().ToString("N").Substring(0, 6),
+                Name = name,
+                Prompt = taskText,
+                Schedule = "每 " + interval + " 分钟",
+                IntervalMinutes = interval,
+                Enabled = true,
+                SpaceId = spc.Id,
+                Kind = "prompt",
+                NextDueTicks = DateTime.Now.AddMinutes(interval).Ticks,
+                NextRun = DateTime.Now.AddMinutes(interval).ToString("MM-dd HH:mm"),
+                LastRun = "尚未触发（Host 在线时钟驱动）",
+                RunCount = 0,
+                Agent = "Claude Code",
+                RunHistory = new List<string>()
+            };
+            State.Automations.Insert(0, au);
+            string reply = string.IsNullOrWhiteSpace(r.Reply) ? ("已识别为周期性任务，将在「" + spc.Name + "」创建自动化「" + au.Name + "」。") : r.Reply.Trim();
+            ch.Messages.Add(new ChatMessage
+            {
+                Sender = "BTX Bot", Kind = "bot", TimeText = DateTime.Now.ToString("HH:mm"),
+                Text = reply + "\n\n已由 AI 调度真实创建自动化「" + au.Name + "」（" + au.Schedule + "，最小间隔 10 分钟，作用于「" + spc.Name + "」）。\n规则：按 Host 时钟在线触发，应用关闭时错过的周期直接跳过、不补跑；可在 Automations 页点「立即运行」验证。",
+                Brain = r.Engine ?? ""
+            });
+            ch.LastPreview = "已创建自动化：" + au.Name;
+        }
+
+        private void ApplyBotDispatch(Channel ch, string originalPrompt, AiBrainResult r)
+        {
+            SpaceInfo sp = State.Spaces.FirstOrDefault(x => x.Id == (ch.SpaceId ?? "local")) ?? GetCurrentSpace();
+            List<Assistant> pool = State.Assistants.Where(a => !a.IsBot).ToList();
+            List<WorkItem> created = new List<WorkItem>();
+            List<string> picked = new List<string>();
+            int tcount = Math.Min(3, r.Tasks.Count);
+            for (int ti = 0; ti < tcount; ti++)
+            {
+                BotTaskSpec task = r.Tasks[ti] ?? new BotTaskSpec();
+                string rawText = ((task.Title ?? "") + " " + (task.Prompt ?? "")).Trim();
+                if (rawText.Length == 0) rawText = originalPrompt;
+                Assistant ag = MatchAssistant(task.Assistant, rawText, pool);
+                if (ag == null) continue;
+                string title = string.IsNullOrWhiteSpace(task.Title) ? (ag.Name + " · " + ShortTitle(originalPrompt)) : task.Title.Trim();
+                if (title.Length > 44) title = title.Substring(0, 44) + "…";
+                WorkItem wi = new WorkItem
+                {
+                    Id = "w-" + Guid.NewGuid().ToString("N").Substring(0, 8),
+                    Title = title,
+                    Goal = originalPrompt.Length > 24 ? originalPrompt.Substring(0, 24) + "…" : originalPrompt,
+                    State = "Running",
+                    Assignees = new List<string> { ag.Name },
+                    CreatedBy = State.ActiveMemberName + "（AI 调度 · BTX Bot）",
+                    RequestedBy = State.ActiveMemberName,
+                    SpaceId = sp.Id,
+                    TimeText = DateTime.Now.ToString("HH:mm"),
+                    Progress = 5,
+                    GoalOrder = State.WorkItems.Count + 1
+                };
+                string taskPrompt = string.IsNullOrWhiteSpace(task.Prompt) ? originalPrompt : task.Prompt.Trim();
+                if (!string.IsNullOrEmpty(ag.Job) && taskPrompt.IndexOf("你的职责", StringComparison.Ordinal) < 0)
+                    taskPrompt = "你的职责（Job）：" + ag.Job + "\n\n本次交办任务：\n" + taskPrompt;
+                Session s = CreateSession(title, ag.Agent, ag.Model, SeedData.DefaultWorkspacePath(), "", true, ag.Id, wi.Id, ch.Id);
+                s.Effort = string.IsNullOrEmpty(ag.Effort) ? "high" : ag.Effort;
+                s.CreditSource = sp.DefaultCreditSource ?? "Agent/Model 账号";
+                if (sp.IsCollab) s.SharedWithMembers = false; // assistant sessions owned by RequestedBy; members can view, only RequestedBy drives
+                bool started = SendToSession(s, taskPrompt);
+                if (!started) wi.State = "Failed";
+                wi.SessionIds.Add(s.Id);
+                State.WorkItems.Insert(0, wi);
+                created.Add(wi);
+                picked.Add(ag.Name);
+            }
+
+            if (created.Count == 0)
+            {
+                // Model asked to dispatch but none of the suggested assistants exist in this workspace -> answer honestly as chat.
+                string reply0 = string.IsNullOrWhiteSpace(r.Reply) ? "没有在当前工作台找到匹配的助手，请确认助手名称后重试。" : r.Reply.Trim();
+                ch.Messages.Add(new ChatMessage { Sender = "BTX Bot", Kind = "bot", TimeText = DateTime.Now.ToString("HH:mm"), Text = reply0 + "\n（AI 建议的助手不在当前工作台列表中，未创建任何会话。）", Brain = r.Engine ?? "" });
+                ch.LastPreview = "BTX Bot：" + (reply0.Length > 24 ? reply0.Substring(0, 24) + "…" : reply0);
+                return;
+            }
+
+            string names = string.Join("、", picked.ToArray());
+            string reply = string.IsNullOrWhiteSpace(r.Reply) ? ("已安排 " + created.Count + " 项任务，派给 " + names + "，在独立会话中真实执行，完成后结果回到这里。") : r.Reply.Trim();
+            ch.Messages.Add(new ChatMessage
+            {
+                Sender = "BTX Bot", Kind = "bot", TimeText = DateTime.Now.ToString("HH:mm"),
+                Text = reply + "\n\nAI 实际派单：" + created.Count + " 项 → " + names + "。每个助手都在独立会话中真实调用本机 CLI 执行，进度与状态实时同步到右侧「助手工作项」，完成后结果自动写回这里。\n注意：使用 Agent 账号运行时，只有派单人（" + State.ActiveMemberName + "）能回答权限提问。",
+                WorkItemIds = created.Select(w => w.Id).ToList(),
+                SessionIds = created.SelectMany(w => w.SessionIds).ToList(),
+                Brain = r.Engine ?? ""
+            });
+            ch.LastPreview = "BTX Bot：已派给 " + names;
+        }
+
+        private void ApplyBotBrainFailure(BotBrainJob job, string error)
+        {
+            Channel ch = State.Channels.FirstOrDefault(c => c.Id == (job != null ? job.ChannelId : ""));
+            if (State.Ai == null) State.Ai = new AiConfig();
+            AiConfig ai = State.Ai;
+            ai.Failures++;
+            ai.LastError = error ?? "未知错误";
+            ai.LastStatus = DateTime.Now.ToString("HH:mm:ss") + " · 失败：" + AiBrain.Head(error, 120);
+            if (ch == null) return;
+            ch.BotThinking = false; ch.BotThinkingSinceTicks = 0; ch.BotThinkingPrompt = "";
+            ch.Messages.Add(new ChatMessage
+            {
+                Sender = "BTX Bot · 系统", Kind = "bot", TimeText = DateTime.Now.ToString("HH:mm"),
+                Text = "⚠ AI 调度大脑本次调用失败：" + (error ?? "未知错误") + "\n已自动退回本地关键词规则路由（不产生模型费用）。可在 Agents Hub →「AI 大脑」查看配置并点「真实测试连接」排查。"
+            });
+            // Old deterministic router as transparent fallback (the user message was already recorded by HandToBot).
+            RouteBotHeuristic(job != null ? (job.Prompt ?? "") : "", ch, true);
+            ContinueBotPending(ch);
+        }
+
+        private void ContinueBotPending(Channel ch)
+        {
+            if (ch == null) return;
+            Queue<string> q;
+            if (botPendingPrompts.TryGetValue(ch.Id, out q) && q.Count > 0)
+            {
+                string next = q.Dequeue();
+                SpaceInfo sp = State.Spaces.FirstOrDefault(x => x.Id == (ch.SpaceId ?? "local")) ?? GetCurrentSpace();
+                StartBotBrain(ch, next, sp);
+            }
+            else
+            {
+                botPendingPrompts.Remove(ch.Id);
+            }
+        }
+
+        private Assistant MatchAssistant(string hint, string text, List<Assistant> pool)
+        {
+            if (pool == null || pool.Count == 0) return null;
+            string h = (hint ?? "").Trim();
+            if (h.Length > 0)
+            {
+                string hNoAt = h.TrimStart('@');
+                Assistant a = pool.FirstOrDefault(x => string.Equals(x.Name, h, StringComparison.OrdinalIgnoreCase))
+                    ?? pool.FirstOrDefault(x => string.Equals((x.Handle ?? "").TrimStart('@'), hNoAt, StringComparison.OrdinalIgnoreCase))
+                    ?? pool.FirstOrDefault(x => !string.IsNullOrEmpty(x.Name) && (x.Name.IndexOf(h, StringComparison.OrdinalIgnoreCase) >= 0 || h.IndexOf(x.Name, StringComparison.OrdinalIgnoreCase) >= 0) && h.Length >= 3);
+                if (a != null) return a;
+                // handle mentioned inside text e.g. hint "doc" or "@doc" -> match handle core word
+                a = pool.FirstOrDefault(x => !string.IsNullOrEmpty(x.Handle) && x.Handle.TrimStart('@').Length >= 3 && h.IndexOf(x.Handle.TrimStart('@'), StringComparison.OrdinalIgnoreCase) >= 0);
+                if (a != null) return a;
+            }
+            return PickAssistantHeuristic(text, pool);
+        }
+
+        private Assistant PickAssistantHeuristic(string prompt, List<Assistant> pool)
+        {
+            prompt = prompt ?? "";
+            if (pool == null || pool.Count == 0) return null;
+            if ((prompt.Contains("测试") || prompt.Contains("报错") || prompt.Contains("bug") || prompt.Contains("审查") || prompt.Contains("修")) && pool.Any(a => a.Name.Contains("Codex")))
+                return pool.First(a => a.Name.Contains("Codex"));
+            if ((prompt.Contains("文档") || prompt.Contains("说明") || prompt.Contains("总结") || prompt.Contains("整理")) && pool.Any(a => a.Name.Contains("文档")))
+                return pool.First(a => a.Name.Contains("文档"));
+            if (pool.Any(a => a.Name.Contains("架构"))) return pool.First(a => a.Name.Contains("架构"));
+            return pool[0];
+        }
+
+        // Deterministic local keyword router. Used ONLY as transparent fallback when the real AI brain fails or is switched off.
+        // Contract: the user's message is already in ch.Messages (caller added it). Returns created work items.
+        private List<WorkItem> RouteBotHeuristic(string prompt, Channel ch, bool fallbackUsed)
+        {
+            List<WorkItem> created = new List<WorkItem>();
+            if (ch == null) return created;
+            SpaceInfo sp = State.Spaces.FirstOrDefault(x => x.Id == (ch.SpaceId ?? "local")) ?? GetCurrentSpace();
+            prompt = (prompt ?? "").Trim();
+            if (prompt.Length == 0) return created;
+            string tag = fallbackUsed ? "【本地规则兜底】" : "";
 
             // Scheduled intent -> real Automation (Host-isolated, min 10 min interval)
             if (prompt.Contains("每天") || prompt.Contains("定时") || prompt.Contains("每周") || prompt.Contains("每小时") || prompt.Contains("分钟"))
@@ -1746,7 +2070,7 @@ namespace BTX
                     IntervalMinutes = CoreLogic.ClampInterval(interval),
                     Enabled = true,
                     SpaceId = sp.Id,
-                    Kind = taskText.Contains("git status") || taskText.Contains("命令") ? "prompt" : "prompt",
+                    Kind = "prompt",
                     NextDueTicks = DateTime.Now.AddMinutes(CoreLogic.ClampInterval(interval)).Ticks,
                     NextRun = DateTime.Now.AddMinutes(CoreLogic.ClampInterval(interval)).ToString("MM-dd HH:mm"),
                     LastRun = "尚未触发（Host 在线时钟驱动）",
@@ -1755,9 +2079,8 @@ namespace BTX
                     RunHistory = new List<string>()
                 };
                 State.Automations.Insert(0, au);
-                ch.Messages.Add(new ChatMessage { Sender = "BTX Bot", Kind = "bot", TimeText = DateTime.Now.ToString("HH:mm"), Text = "已识别周期性需求，在「" + sp.Name + "」创建了自动化「" + au.Name + "」（每 " + au.IntervalMinutes + " 分钟，最小间隔 10 分钟）。\n规则：按 Host 时钟在线触发，应用关闭时错过的周期会直接跳过、绝不补跑。可在 Automations 页点「立即运行」或「运行记录」验证。" });
+                ch.Messages.Add(new ChatMessage { Sender = "BTX Bot", Kind = "bot", TimeText = DateTime.Now.ToString("HH:mm"), Text = tag + "已识别周期性需求，在「" + sp.Name + "」创建了自动化「" + au.Name + "」（每 " + au.IntervalMinutes + " 分钟，最小间隔 10 分钟）。\n规则：按 Host 时钟在线触发，应用关闭时错过的周期会直接跳过、绝不补跑。可在 Automations 页点「立即运行」或「运行记录」验证。" });
                 ch.LastPreview = "已创建自动化：" + au.Name;
-                Save(); NotifyChanged();
                 return created;
             }
 
@@ -1778,13 +2101,7 @@ namespace BTX
             }
             else
             {
-                // Pick single best assistant by Job/Name keywords; keep cost proportional to real work
-                Assistant best = pool.FirstOrDefault() ?? new Assistant { Name = "默认助手", Agent = "Claude Code", Model = "sonnet", Effort = "high", Id = "" };
-                if ((prompt.Contains("测试") || prompt.Contains("报错") || prompt.Contains("bug") || prompt.Contains("审查") || prompt.Contains("修")) && pool.Any(a => a.Name.Contains("Codex")))
-                    best = pool.First(a => a.Name.Contains("Codex"));
-                else if ((prompt.Contains("文档") || prompt.Contains("说明") || prompt.Contains("总结") || prompt.Contains("整理")) && pool.Any(a => a.Name.Contains("文档")))
-                    best = pool.First(a => a.Name.Contains("文档"));
-                else if (pool.Any(a => a.Name.Contains("架构"))) best = pool.First(a => a.Name.Contains("架构"));
+                Assistant best = PickAssistantHeuristic(prompt, pool) ?? new Assistant { Name = "默认助手", Agent = "Claude Code", Model = "sonnet", Effort = "high", Id = "" };
                 parts.Add(Tuple.Create("执行", best));
             }
 
@@ -1830,13 +2147,11 @@ namespace BTX
                 Sender = "BTX Bot",
                 Kind = "bot",
                 TimeText = DateTime.Now.ToString("HH:mm"),
-                Text = routeNote + "。\n每个助手会在独立会话中真实调用本机 CLI 执行，进度与状态实时同步到右侧「助手工作项」，完成后结果会自动写回这里。\n注意：使用 Agent 账号运行时，只有派单人（" + State.ActiveMemberName + "）能回答权限提问。",
+                Text = tag + routeNote + "。\n每个助手会在独立会话中真实调用本机 CLI 执行，进度与状态实时同步到右侧「助手工作项」，完成后结果会自动写回这里。\n注意：使用 Agent 账号运行时，只有派单人（" + State.ActiveMemberName + "）能回答权限提问。",
                 WorkItemIds = created.Select(w => w.Id).ToList(),
                 SessionIds = created.SelectMany(w => w.SessionIds).ToList()
             });
             ch.LastPreview = "BTX Bot：已派给 " + names;
-            Save();
-            NotifyChanged();
             return created;
         }
 
@@ -2313,9 +2628,17 @@ namespace BTX
             finally { job.Dispose(); }
         }
 
+        private void ResetBotBrainQueues()
+        {
+            BotBrainJob junk;
+            while (botBrainDone.TryDequeue(out junk)) { }
+            botPendingPrompts.Clear();
+        }
+
         public void ResetDemo()
         {
             KillAllTerminals();
+            ResetBotBrainQueues();
             string keepInterface = State.InterfaceMode;
             State = SeedData.Create();
             State.InterfaceMode = keepInterface;

@@ -1,5 +1,5 @@
 ﻿=== BTX Gen-1 Core Rules & State Machine SelfTest ===
-Time: 2026-12-23 17:14:18
+Time: 2026-12-23 20:32:54
 PASS SeedData 预置三种 Host 空间（本机 Local / 协作空间 / 远端 SSH 空间）
 PASS 空间属性正确（SSH 无聊天，协作 IsCollab=true）
 PASS New 界面本机空间可用 Bot Chat
@@ -45,13 +45,34 @@ PASS 快捷键目录含 F8 打开 Charms（不占用 Ctrl+C）
 PASS 快捷键目录同源收录 F1（与 Ctrl+/ 一样走 shortcuts 动作）
 PASS ShortcutCatalog 单一数据源条目充足（n=20）
 PASS 本机空间获取到本空间 Bot 频道（非跨空间硬编码 c0）
-PASS Bot 周期意图创建 Host 隔离的真实 Automation（SpaceId=local）
-PASS Bot 周期意图强制最小 10 分钟间隔（1 分钟被钳制为 10 分钟，防止高频烧额度）
-PASS Bot 并行意图拆解为多个工作项并绑定本空间会话 (n=3)
-PASS 每个工作项 SessionIds 与 Session.WorkItemId 双向关联一致
-PASS Bot 回流聊天消息携带全部 WorkItemIds 与 SessionIds 供右侧面板追踪
-PASS Bot 防过度拆解：无并行/点名意图的简单任务只派最匹配的 1 位助手（节省额度）
-PASS 协作空间 Bot 派单会话默认私有（SharedWithMembers=false）且权限归派单人 RequestedBy
+PASS HandToBot 立即进入真实 AI 思考态（BotThinking=true，UI 显示「BTX Bot 正在思考…」气泡）
+PASS AI 大脑结果由 Tick() 在 UI 线程回收（BotThinking 归零，任务结果经队列传递）
+PASS AI schedule 意图：按模型返回的名称/指令/间隔真实创建 Host 隔离 Automation
+PASS Bot 调度消息带真实引擎标签 Brain 且写明创建结果
+PASS AI 给出的 1 分钟间隔被强制钳制为 10 分钟（防止高频烧额度）
+PASS AI dispatch：按模型给出的 2 个任务各建 1 个工作项 + 独立会话 (n=2)
+PASS AI 派单使用模型选定的助手（架构师·林 / 测试与审查·Codex），而非关键词路由结果
+PASS AI 派单工作项带 AI 调度来源标记，且 SessionIds 与 Session.WorkItemId 双向关联一致
+PASS Bot 回流聊天消息携带全部 WorkItemIds / SessionIds 与 Brain 引擎标签
+PASS AI chat 意图：直接回复模型生成的文本，不创建任何工作项/会话
+PASS AI 调用失败：追加透明失败提示、累计 Failures 并记录 LastError（不隐瞒、不伪造）
+PASS AI 失败后自动退回本地关键词规则路由（1 位最匹配助手；消息标注【本地规则兜底】且 Brain 为空）
+PASS 同频道思考期间的后续消息自动排队，首条结果应用后按顺序继续调用 AI（不丢弃用户消息）
+PASS Mode=off 时 AskBot 直接拒绝调用（零网络/进程开销）
+PASS auto 模式未填 API Key 时默认走本机 Claude Code CLI（StatusLabel 正确）
+PASS auto 模式填了 API Key 时自动切换为 OpenAI 兼容 API（StatusLabel 正确）
+PASS 调度 JSON Schema 为严格模式（所有属性 required，Claude 与 Codex 共用同一份）
+PASS ParseBotJson 解析 Markdown 围栏 JSON，并最多保留 3 个任务
+PASS ParseBotJson 容错：非法 intent 归为 chat、空 reply 自动补全
+PASS ParseBotJson 容错：schedule 意图但缺间隔时降级为 chat（不让用户白等）
+PASS ParseBotJson 对非 JSON 输出返回明确错误（触发引擎退回规则路由）
+PASS ExtractJsonObject 正确匹配字符串内的花括号
+PASS OpenAI 兼容 API 适配器：真实 HTTP 往返 + Bearer 鉴权 + choices[0].message.content 解析（含围栏 JSON）
+PASS API 请求体符合 Chat Completions 协议（model / system+user messages / Bearer 头）
+PASS API 401 错误被如实返回（含 HTTP 状态码，触发引擎透明失败提示与规则兜底）
+PASS 协作空间 Bot 派单（AI 选定 @codex-ops）会话默认私有（SharedWithMembers=false）且权限归派单人 RequestedBy
+PASS AiConfig（模式/BaseURL/Key/模型/CLI 引擎/统计）随 AppState 持久化并可在重启后恢复
+PASS 应用重启恢复：残留的 BotThinking 思考态被 NormalizeLoadedState 重置（不假装仍在调用）
 PASS AppState 含新字段（GlobalAccountBindings / QueueItems / DocumentStack）JSON 往返无损
 PASS 无任何会话残留旧硬编码假路径 C:\Workspaces
 PASS MainForm.SwitchInterface("Classic") 生效并绘制 Classic 骨架
@@ -69,5 +90,5 @@ PASS tool_use 生成工具卡且 user/tool_result 正确回填状态（ArrayList
 PASS Slot.Current 放置会话后重绘不被跨空间防御误删（null SpaceId 自动规范化）
 PASS 非 Git 目录 RunGitStatusReadOnly 清空残留 CurrentBranch 与 ActiveFolderIsGit
 PASS Classic 非协作空间打开 Chat：直接开 Sessions 并弹规则说明层（无聊天框）
-PASS ProbeAllPathTools 带缓存且不阻塞主线程 (first=242ms, cached=0ms)
+PASS ProbeAllPathTools 带缓存且不阻塞主线程 (first=307ms, cached=0ms)
 RESULT: ALL PASS (failures=0)

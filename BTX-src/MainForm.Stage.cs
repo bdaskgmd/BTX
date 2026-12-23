@@ -1341,7 +1341,8 @@ namespace BTX
             float tagX = r.X + 58 + Gfx.Measure(g, ch.Name, Theme.F(12f, FontStyle.Bold)).Width + 10;
             if (ch.Kind == "bot") Gfx.Pill(g, tagX, hdr.Y + 11, "协调器 Ask me", Color.FromArgb(225, 238, 255), Theme.Accent, Color.Empty, Theme.F(8f, FontStyle.Bold));
             else if (ch.Kind == "channel") Gfx.Pill(g, tagX, hdr.Y + 11, "空间频道", Theme.PanelAlt, Theme.Sub, Color.Empty, Theme.F(8f));
-            Kit.Text(g, ch.Desc, new RectangleF(r.X + 58, hdr.Y + 31, r.Width - 280, 22), Theme.F(8.5f), Theme.Sub);
+            string hdrDesc = ch.Kind == "bot" ? ("调度大脑：" + eng.AiBrainLabel() + " · 意图理解 / 拆单 / 回复均由真实大模型生成") : ch.Desc;
+            Kit.Text(g, hdrDesc, new RectangleF(r.X + 58, hdr.Y + 31, r.Width - 280, 22), Theme.F(8.5f), Theme.Sub, StringAlignment.Near, StringAlignment.Center, false, true);
 
             RectangleF bAll = new RectangleF(r.Right - 206, hdr.Y + 14, 124, 30);
             Gfx.Button(g, bAll, "所有助手工作项", Theme.F(8.5f), "normal", Hov(bAll), false);
@@ -1369,6 +1370,8 @@ namespace BTX
                 float mh = CalcChatMsgHeight(g, m, msgView.Width - 60);
                 msgHeights.Add(mh); totalH += mh + 12;
             }
+            float thinkingH = (ch.BotThinking && heroH <= 0) ? 70f : 0f;
+            if (thinkingH > 0) totalH += thinkingH + 12;
             totalH += 10;
             float maxScroll = Math.Max(0, totalH - msgView.Height);
             float sb = Math.Max(0, Math.Min(chatScrollBottom, maxScroll));
@@ -1386,6 +1389,11 @@ namespace BTX
                 if (y + mh > msgView.Y - 40 && y < msgView.Bottom + 40) DrawChatMessageBlock(g, ch, visibleMsgs[i], msgView.X + 12, y, msgView.Width - 34, mh);
                 y += mh + 12;
             }
+            if (thinkingH > 0)
+            {
+                if (y + thinkingH > msgView.Y - 40 && y < msgView.Bottom + 40) DrawBotThinkingBlock(g, msgView.X + 12, y, msgView.Width - 34, thinkingH);
+                y += thinkingH + 12;
+            }
             g.Clip = oldClip;
 
             if (maxScroll > 8)
@@ -1400,7 +1408,7 @@ namespace BTX
             Gfx.Mascot(g, mascotR, RunningCount > 0 ? "running" : "idle");
 
             Kit.Text(g, "把你的目标交给 BTX Bot", new RectangleF(r.X + 64, r.Y + 14, Math.Max(160, r.Width - 250), 28), Theme.F(14f, FontStyle.Bold), Theme.Ink, StringAlignment.Near, StringAlignment.Center, false, true);
-            Kit.Text(g, "点击建议卡立即派单执行 · 点卡片右下角铅笔仅填入输入框（未发送前不运行、不计费）", new RectangleF(r.X + 64, r.Y + 42, Math.Max(160, r.Width - 80), 22), Theme.F(8.2f), Theme.Sub, StringAlignment.Near, StringAlignment.Center, false, true);
+            Kit.Text(g, "真实 AI 调度大脑：" + eng.AiBrainLabel() + " 先理解意图再决定答复 / 拆单 / 派给谁 · 点卡片立即执行，铅笔仅填入输入框", new RectangleF(r.X + 64, r.Y + 42, Math.Max(160, r.Width - 80), 22), Theme.F(8.2f), Theme.Sub, StringAlignment.Near, StringAlignment.Center, false, true);
 
             RectangleF shuffleB = new RectangleF(r.Right - 116, r.Y + 18, 100, 26);
             Kit.FillRR(g, shuffleB, 13, Hov(shuffleB) ? Color.FromArgb(222, 238, 255) : Theme.PanelAlt);
@@ -1493,6 +1501,21 @@ namespace BTX
             }
         }
 
+        // BTX Bot 正在等待真实 AI 大脑返回时的思考气泡（含引擎名与动态省略号；计入滚动高度）
+        private void DrawBotThinkingBlock(Graphics g, float x, float y, float w, float h)
+        {
+            RectangleF card = new RectangleF(x, y, w, h);
+            Kit.FillRR(g, card, 8, Theme.Panel);
+            Kit.DrawRR(g, card, 8, Color.FromArgb(172, 206, 240), 1f);
+            Kit.FillRR(g, new RectangleF(card.X, card.Y + 10, 3.5f, card.Height - 20), 1.5f, Theme.Accent);
+            Gfx.Mascot(g, new RectangleF(card.X + 12, card.Y + 10, 26, 25), "running");
+            int dots = (Environment.TickCount / 350) % 4;
+            string label = "BTX Bot 正在思考" + new string('·', dots);
+            Kit.Text(g, label, new RectangleF(card.X + 46, card.Y + 6, card.Width - 170, 24), Theme.F(9.2f, FontStyle.Bold), Theme.Ink);
+            Kit.Text(g, "真实调用中", new RectangleF(card.Right - 106, card.Y + 6, 94, 24), Theme.F(7.6f, FontStyle.Bold), Theme.Accent, StringAlignment.Far);
+            Kit.Text(g, "真实 AI 调度 · " + eng.AiBrainLabel() + " · 正在理解意图、决定是否拆单与派给哪位助手…", new RectangleF(card.X + 46, card.Y + 30, card.Width - 60, 24), Theme.F(8f), Theme.Sub, StringAlignment.Near, StringAlignment.Center, false, true);
+        }
+
         private float CalcChatMsgHeight(Graphics g, ChatMessage m, float w)
         {
             Font bf = Theme.F(9f);
@@ -1533,6 +1556,15 @@ namespace BTX
             }
             Kit.Text(g, m.Sender, new RectangleF(card.X + 46, card.Y + 6, card.Width - 130, 24), Theme.F(9.2f, FontStyle.Bold), Theme.Ink);
             Kit.Text(g, m.TimeText, new RectangleF(card.Right - 72, card.Y + 6, 60, 24), Theme.FL(8f), Theme.Dim, StringAlignment.Far);
+            if (!string.IsNullOrEmpty(m.Brain))
+            {
+                Font bf = Theme.F(7.1f, FontStyle.Bold);
+                string btxt = AiBrain.Head("AI · " + m.Brain, 30);
+                float bw = Gfx.Measure(g, btxt, bf).Width + 20;
+                float bx = card.X + 46 + Gfx.Measure(g, m.Sender, Theme.F(9.2f, FontStyle.Bold)).Width + 8;
+                if (bx + bw <= card.Right - 78)
+                    Gfx.Pill(g, bx, card.Y + 10, btxt, Color.FromArgb(222, 240, 236), Theme.MetroTeal, Color.Empty, bf);
+            }
             Kit.Text(g, m.Text, new RectangleF(card.X + 46, card.Y + 30, card.Width - 60, h - 36), Theme.F(9f), Theme.Ink, StringAlignment.Near, StringAlignment.Near, true);
 
             if (m.WorkItemIds != null && m.WorkItemIds.Count > 0)

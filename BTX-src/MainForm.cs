@@ -140,6 +140,11 @@ namespace BTX
         private bool[] modalBoxShow = new bool[6];
         private string[] modalBoxCues = new string[6];
         private bool[] modalBoxMulti = new bool[6];
+        private bool[] modalBoxSecret = new bool[6]; // 密码遮罩（API Key 等敏感输入框）
+        // AI 大脑面板（Agents Hub 第 4 个 tab）状态
+        private bool aiTabTestPending = false;
+        private string aiTabTestResult = "";
+        private int aiTabTestState = 0; // 0 未测试 / 1 成功 / 2 失败
 
         // Splitter drag
         private bool draggingListSplit = false, draggingRightSplit = false;
@@ -365,7 +370,7 @@ namespace BTX
         {
             for (int i = 0; i < 4; i++) promptBoxVisible[i] = false;
             chatBoxShow = dockChatBoxShow = filterBoxShow = commitBoxShow = false;
-            for (int i = 0; i < 6; i++) { modalBoxShow[i] = false; modalBoxMulti[i] = false; }
+            for (int i = 0; i < 6; i++) { modalBoxShow[i] = false; modalBoxMulti[i] = false; modalBoxSecret[i] = false; }
         }
 
         protected override void OnFormClosing(FormClosingEventArgs e)

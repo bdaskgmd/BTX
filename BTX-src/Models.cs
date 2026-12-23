@@ -168,6 +168,7 @@ namespace BTX
         public string Tag { get; set; } = "";
         public List<string> WorkItemIds { get; set; } = new List<string>();
         public List<string> SessionIds { get; set; } = new List<string>();
+        public string Brain { get; set; } = ""; // 生成这条消息的真实 AI 大脑标签（引擎 / 模型）；空 = 非 AI 生成或旧数据
     }
 
     public class Channel
@@ -180,6 +181,10 @@ namespace BTX
         public List<ChatMessage> Messages { get; set; } = new List<ChatMessage>();
         public string LastPreview { get; set; } = "";
         public string SpaceId { get; set; } = "local";
+        // BTX Bot 真实 AI 调度状态（仅 UI 线程读写；重启恢复时在 NormalizeLoadedState 中重置）
+        public bool BotThinking { get; set; }
+        public long BotThinkingSinceTicks { get; set; }
+        public string BotThinkingPrompt { get; set; } = "";
     }
 
     public class LibraryItem
@@ -270,6 +275,7 @@ namespace BTX
 
     public class AppState
     {
+        public AiConfig Ai { get; set; } = new AiConfig(); // BTX Bot 的真实 AI 调度大脑配置与最近一次调用统计
         public string Version { get; set; } = "1.0.0";
         public List<SpaceInfo> Spaces { get; set; } = new List<SpaceInfo>();
         public string CurrentSpaceId { get; set; } = "local";

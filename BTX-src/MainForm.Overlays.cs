@@ -1019,7 +1019,7 @@ namespace BTX
                 case "confirmReset": return "重置初始演示数据";
                 case "feedback": return "Feedback · 产品反馈（真实保存至本机文件）";
                 case "importCli": return "Import CLI History · 导入本机真实会话历史";
-                case "agentsHub": return "Agents · Models · Plugins（全局账号与模型管理）";
+                case "agentsHub": return "Agents · Models · Plugins · AI 大脑（全局配置与真实调度）";
                 case "spaceSettings": return "Space settings · 空间设置与成员席位";
                 case "classicChatRule": return "规则说明 · 经典界面的 Chat 使用范围";
                 default: return "BTX";
@@ -1678,6 +1678,7 @@ namespace BTX
                 }
                 if (b.Left != (int)r.X || b.Top != (int)r.Y || b.Width != (int)r.Width || b.Height != (int)r.Height)
                     b.SetBounds((int)r.X, (int)r.Y, (int)r.Width, (int)r.Height);
+                if (b.UseSystemPasswordChar != modalBoxSecret[i]) b.UseSystemPasswordChar = modalBoxSecret[i];
                 SetCue(b, modalBoxCues[i] ?? "");
                 if (!b.Visible) b.Visible = true;
 

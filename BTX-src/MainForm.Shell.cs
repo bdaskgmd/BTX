@@ -986,6 +986,7 @@ namespace BTX
             bool hasUser = ch.Messages.Any(m => m.Kind == "user");
             if (!hasUser) totalH += 276;
             foreach (ChatMessage m in ch.Messages) totalH += CalcChatMsgHeight(g, m, msgR.Width - 16) + 10;
+            if (ch.BotThinking) totalH += 80;
             float maxSc = Math.Max(0, totalH - msgR.Height + 16);
             float offset = (chatScrollBottom > 50000 || chatScrollBottom >= maxSc - 2) ? maxSc : Math.Max(0, Math.Min(maxSc, chatScrollBottom));
 
@@ -1030,6 +1031,12 @@ namespace BTX
                 if (yy + mh > msgR.Y - 40 && yy < msgR.Bottom + 40)
                     DrawChatMessageBlock(g, ch, m, msgR.X + 4, yy, msgR.Width - 14, mh);
                 yy += mh + 10;
+            }
+            if (ch.BotThinking)
+            {
+                if (yy + 70 > msgR.Y - 40 && yy < msgR.Bottom + 40)
+                    DrawBotThinkingBlock(g, msgR.X + 4, yy, msgR.Width - 14, 70);
+                yy += 80;
             }
             g.Clip = oldClip;
 
@@ -1379,10 +1386,11 @@ namespace BTX
 
         public void DrawAgentsHubBody(Graphics g, RectangleF r)
         {
-            string[] tabs = { "Agents · 全局账号绑定", "Models · 模型与强度", "Plugins · 命令行工具" };
-            for (int i = 0; i < 3; i++)
+            string[] tabs = { "Agents · 全局账号绑定", "Models · 模型与强度", "Plugins · 命令行工具", "AI 大脑 · 真实调度" };
+            for (int i = 0; i < 4; i++)
             {
-                RectangleF tr = new RectangleF(r.X + i * ((r.Width - 12) / 3f), r.Y, (r.Width - 12) / 3f - 6, 30);
+                float tabW = (r.Width - 18) / 4f;
+                RectangleF tr = new RectangleF(r.X + i * (tabW + 6), r.Y, tabW, 30);
                 bool on = agentsHubTab == i;
                 Kit.FillRR(g, tr, 6, on ? Theme.Accent : Theme.PanelAlt);
                 Kit.Text(g, tabs[i], tr, Theme.F(8.4f, FontStyle.Bold), on ? Color.White : Theme.Sub, StringAlignment.Center);
@@ -1444,7 +1452,7 @@ namespace BTX
                     yy += 58;
                 }
             }
-            else
+            else if (agentsHubTab == 2)
             {
                 var tools = CliDiscovery.ProbeAllPathTools();
                 float yy = body.Y + 2;
@@ -1460,6 +1468,10 @@ namespace BTX
                     yy += 46;
                     if (yy > body.Bottom - 40) break;
                 }
+            }
+            else
+            {
+                DrawAiBrainTab(g, body);
             }
 
             if (agentsHubTab == 0)
@@ -1485,9 +1497,207 @@ namespace BTX
                     catch (Exception ex) { Toast("打开终端失败：" + ex.Message); }
                 });
             }
+            else if (agentsHubTab == 3)
+            {
+                RectangleF saveB = new RectangleF(r.X, r.Bottom - 38, 170, 32);
+                Gfx.Button(g, saveB, "保存 AI 大脑配置", Theme.F(8.4f, FontStyle.Bold), "primary", Hov(saveB), false);
+                RegHit(saveB, "ai-save", SaveAiConfigFromUi, "保存后 BTX Bot 下一条消息立即改用新的大脑");
+                RectangleF testB = new RectangleF(saveB.Right + 10, r.Bottom - 38, 144, 32);
+                Gfx.Button(g, testB, aiTabTestPending ? "正在真实测试…" : "真实测试连接", Theme.F(8.4f, FontStyle.Bold), "normal", Hov(testB), false);
+                RegHit(testB, "ai-test", () => { if (!aiTabTestPending) RunAiConnectionTest(); }, "用当前面板里的配置发一次真实调用（约 10 秒，会产生极少量模型费用）");
+            }
             RectangleF okB = new RectangleF(r.Right - 100, r.Bottom - 38, 100, 32);
             Gfx.Button(g, okB, "关闭", Theme.F(8.6f, FontStyle.Bold), agentsHubTab == 0 ? "normal" : "primary", Hov(okB), false);
             RegHit(okB, "ah-ok", CloseTransient);
+        }
+
+        // ---------------------------------------------------------------------
+        // Agents Hub · AI 大脑 tab（真实 AI 调度配置 / 状态 / 真实测试连接）
+        // ---------------------------------------------------------------------
+        private void DrawAiBrainTab(Graphics g, RectangleF body)
+        {
+            AiConfig ai = eng.State.Ai ?? (eng.State.Ai = new AiConfig());
+            if (initializedModalTag != "agentsHub3")
+            {
+                modalBoxes[2].Text = ai.ApiBaseUrl ?? "";
+                modalBoxes[3].Text = ai.ApiKey ?? "";
+                modalBoxes[4].Text = ai.ApiModel ?? "";
+                modalBoxes[5].Text = ai.CliModel ?? "";
+                initializedModalTag = "agentsHub3";
+            }
+            modalBoxSecret[3] = true; // API Key 密码遮罩
+
+            // ---------- 1) 当前状态卡
+            RectangleF stR = new RectangleF(body.X, body.Y, body.Width, 74);
+            Kit.FillRR(g, stR, 7, Theme.Panel);
+            Kit.DrawRR(g, stR, 7, Color.FromArgb(100, 176, 130), 1.2f);
+            string modeNow = AiBrain.NormalizeMode(ai.Mode);
+            bool live = modeNow != "off" && (modeNow == "cli" || (modeNow == "auto" && !AiBrain.ApiConfigured(ai)) || AiBrain.ApiConfigured(ai));
+            Gfx.FillEllipse(g, stR.X + 14, stR.Y + 16, 9, 9, live ? Theme.MetroTeal : Theme.Dim);
+            Kit.Text(g, "当前调度大脑：" + AiBrain.StatusLabel(ai), new RectangleF(stR.X + 30, stR.Y + 6, stR.Width - 44, 24), Theme.F(10f, FontStyle.Bold), live ? Theme.MetroTeal : Theme.Sub, StringAlignment.Near, StringAlignment.Center, false, true);
+            string lastLine = string.IsNullOrEmpty(ai.LastStatus) ? "上次调用：尚未调用（发出第一条 Bot 消息时会真实调用一次）" : ("上次调用：" + ai.LastStatus);
+            Kit.Text(g, lastLine, new RectangleF(stR.X + 14, stR.Y + 30, stR.Width - 28, 20), Theme.F(8f), Theme.Ink, StringAlignment.Near, StringAlignment.Center, false, true);
+            string stat = "累计调用 " + ai.Calls + " 次 · 失败 " + ai.Failures + " 次" + (string.IsNullOrEmpty(ai.LastError) ? "" : " · 最近错误：" + AiBrain.Head(ai.LastError, 64));
+            Kit.Text(g, stat, new RectangleF(stR.X + 14, stR.Y + 49, stR.Width - 28, 20), Theme.F(7.6f), string.IsNullOrEmpty(ai.LastError) ? Theme.Sub : Color.FromArgb(190, 70, 60), StringAlignment.Near, StringAlignment.Center, false, true);
+
+            // ---------- 2) 运行模式
+            float y = body.Y + 82;
+            Kit.Text(g, "运行模式", new RectangleF(body.X, y, 72, 28), Theme.F(8.4f, FontStyle.Bold), Theme.Ink, StringAlignment.Near, StringAlignment.Center);
+            string[] modeIds = { "auto", "api", "cli", "off" };
+            string[] modeNames = { "自动（推荐）", "OpenAI 兼容 API", "本机 CLI", "关闭" };
+            string[] modeTips =
+            {
+                "自动：填了 API Key 就走 OpenAI 兼容 API，否则走本机 CLI（Claude Code / Codex）",
+                "始终用 OpenAI 兼容 Chat Completions API（也支持 Anthropic 原生 /v1/messages）",
+                "始终用本机 CLI（Claude Code 或 Codex）做一次性结构化调用",
+                "关闭 AI 大脑，退回本地关键词规则路由（不产生模型费用）"
+            };
+            float mx = body.X + 78;
+            float[] modeW = { 116, 132, 92, 64 };
+            for (int i = 0; i < 4; i++)
+            {
+                RectangleF pr = new RectangleF(mx, y, modeW[i], 28);
+                bool on = modeNow == modeIds[i];
+                Kit.FillRR(g, pr, 14, on ? Theme.Accent : Theme.PanelAlt);
+                Kit.DrawRR(g, pr, 14, on ? Theme.Accent : Theme.Border, 1f);
+                Kit.Text(g, modeNames[i], pr, Theme.F(8.2f, on ? FontStyle.Bold : FontStyle.Regular), on ? Color.White : Theme.Sub, StringAlignment.Center);
+                string mid = modeIds[i];
+                string mtip = modeTips[i];
+                RegHit(pr, "ai-mode-" + mid, () =>
+                {
+                    AiConfig curAi = eng.State.Ai ?? (eng.State.Ai = new AiConfig());
+                    curAi.Mode = mid;
+                    eng.Save();
+                    Toast("AI 大脑运行模式：" + AiBrain.StatusLabel(curAi) + "（下一条 Bot 消息生效）");
+                    Invalidate();
+                }, mtip);
+                mx += modeW[i] + 8;
+            }
+
+            // ---------- 3) API 配置（3 行）
+            y = body.Y + 116;
+            DrawAiInputRow(g, new RectangleF(body.X, y, body.Width, 30), "Base URL", 2, "例如 https://api.openai.com/v1 或 https://api.deepseek.com/v1");
+            DrawAiInputRow(g, new RectangleF(body.X, y + 33, body.Width, 30), "API Key", 3, "sk-…（仅保存在本机 state.json，输入已遮罩）");
+            DrawAiInputRow(g, new RectangleF(body.X, y + 66, body.Width, 30), "API 模型", 4, "例如 gpt-4o-mini / deepseek-chat / qwen-plus / claude-sonnet-4-5");
+
+            // ---------- 4) 本机 CLI 配置
+            y = body.Y + 216;
+            Kit.Text(g, "CLI 引擎", new RectangleF(body.X, y, 72, 28), Theme.F(8.4f, FontStyle.Bold), Theme.Ink, StringAlignment.Near, StringAlignment.Center);
+            string[] cliEngines = { "Claude Code", "Codex" };
+            string[] cliNames = { "Claude Code · claude -p", "Codex · codex exec" };
+            float cx = body.X + 78;
+            for (int i = 0; i < 2; i++)
+            {
+                RectangleF cr = new RectangleF(cx, y, 176, 28);
+                bool on = string.Equals((ai.CliEngine ?? "Claude Code").Trim(), cliEngines[i], StringComparison.OrdinalIgnoreCase);
+                Kit.FillRR(g, cr, 14, on ? Theme.MetroTeal : Theme.PanelAlt);
+                Kit.DrawRR(g, cr, 14, on ? Theme.MetroTeal : Theme.Border, 1f);
+                Kit.Text(g, cliNames[i], cr, Theme.F(8.2f, on ? FontStyle.Bold : FontStyle.Regular), on ? Color.White : Theme.Sub, StringAlignment.Center);
+                string engName = cliEngines[i];
+                RegHit(cr, "ai-cli-" + i, () =>
+                {
+                    AiConfig curAi = eng.State.Ai ?? (eng.State.Ai = new AiConfig());
+                    curAi.CliEngine = engName;
+                    if (engName == "Codex" && string.Equals((curAi.CliModel ?? "").Trim(), "haiku", StringComparison.OrdinalIgnoreCase))
+                    {
+                        curAi.CliModel = "";
+                        try { modalBoxes[5].Text = ""; } catch { }
+                    }
+                    eng.Save();
+                    Toast("AI 大脑 CLI 引擎：" + AiBrain.StatusLabel(curAi) + "（下一条 Bot 消息生效）");
+                    Invalidate();
+                }, "选择本机 CLI 引擎（一次性结构化调用，不写入任何会话历史）");
+                cx += 184;
+            }
+            DrawAiInputRow(g, new RectangleF(body.X, y + 33, body.Width, 30), "CLI 模型", 5, "Claude：haiku / sonnet / opus；Codex：留空 = 默认模型");
+            Kit.Text(g, "调用链路：Claude 用 --json-schema，Codex 用 exec --output-schema + --ephemeral；复用本机已登录账号；失败自动退回规则路由并如实提示。", new RectangleF(body.X, y + 65, body.Width, 20), Theme.F(7.2f), Theme.Sub, StringAlignment.Near, StringAlignment.Center, false, true);
+
+            // ---------- 5) 测试结果
+            RectangleF tr2 = new RectangleF(body.X, body.Y + 304, body.Width, 46);
+            Kit.FillRR(g, tr2, 6, Theme.CardSoft);
+            Kit.DrawRR(g, tr2, 6, aiTabTestState == 1 ? Color.FromArgb(100, 176, 130) : (aiTabTestState == 2 ? Color.FromArgb(210, 120, 100) : Theme.BorderSoft), 1f);
+            string tmsg = string.IsNullOrEmpty(aiTabTestResult) ? "尚未测试：点下方「真实测试连接」，会用当前面板里的配置真实调用一次模型并校验返回的调度 JSON。" : aiTabTestResult;
+            Color tcol = aiTabTestState == 1 ? Theme.MetroTeal : (aiTabTestState == 2 ? Color.FromArgb(190, 70, 60) : Theme.Sub);
+            Kit.Text(g, tmsg, new RectangleF(tr2.X + 12, tr2.Y + 2, tr2.Width - 24, tr2.Height - 4), Theme.F(7.8f, aiTabTestState == 0 ? FontStyle.Regular : FontStyle.Bold), tcol, StringAlignment.Near, StringAlignment.Center, true, true);
+        }
+
+        private void DrawAiInputRow(Graphics g, RectangleF r, string label, int boxIdx, string cue)
+        {
+            Kit.Text(g, label, new RectangleF(r.X, r.Y, 74, r.Height), Theme.F(8.4f, FontStyle.Bold), Theme.Ink, StringAlignment.Near, StringAlignment.Center);
+            RectangleF frame = new RectangleF(r.X + 78, r.Y, r.Width - 78, r.Height);
+            DrawInputFrame(g, frame, modalBoxes[boxIdx].Focused);
+            modalBoxShow[boxIdx] = true; modalBoxMulti[boxIdx] = false;
+            float reserveRight = (boxIdx == 3) ? 66 : 0; // 右侧留给「已填写 / 未填写」状态胶囊
+            modalBoxRects[boxIdx] = new RectangleF(frame.X + 8, frame.Y + 6, frame.Width - 16 - reserveRight, frame.Height - 12);
+            modalBoxCues[boxIdx] = cue;
+            if (boxIdx == 3)
+            {
+                modalBoxSecret[boxIdx] = true;
+                bool hasKey = !string.IsNullOrWhiteSpace(modalBoxes[3].Text);
+                Gfx.Pill(g, frame.Right - 60, frame.Y + 3, hasKey ? "已填写" : "未填写", hasKey ? Color.FromArgb(214, 242, 234) : Theme.PanelAlt, hasKey ? Theme.MetroTeal : Theme.Dim, Color.Empty, Theme.F(7.2f, FontStyle.Bold));
+            }
+        }
+
+        private void SaveAiConfigFromUi()
+        {
+            AiConfig ai = eng.State.Ai ?? (eng.State.Ai = new AiConfig());
+            ai.ApiBaseUrl = (modalBoxes[2].Text ?? "").Trim();
+            ai.ApiKey = (modalBoxes[3].Text ?? "").Trim();
+            ai.ApiModel = (modalBoxes[4].Text ?? "").Trim();
+            ai.CliModel = (modalBoxes[5].Text ?? "").Trim();
+            if (string.IsNullOrEmpty(ai.CliEngine)) ai.CliEngine = "Claude Code";
+            if (AiBrain.NormalizeMode(ai.Mode) == "api" && !AiBrain.ApiConfigured(ai))
+            {
+                Toast("API 模式需要填完整：Base URL、API Key、模型名");
+                return;
+            }
+            eng.Save();
+            initializedModalTag = "";
+            Toast("已保存 AI 大脑配置：" + AiBrain.StatusLabel(ai) + "（下一条 BTX Bot 消息立即生效）");
+            Invalidate();
+        }
+
+        private void RunAiConnectionTest()
+        {
+            AiConfig cur = eng.State.Ai ?? new AiConfig();
+            AiConfig cfg = new AiConfig();
+            cfg.Mode = AiBrain.NormalizeMode(cur.Mode);
+            cfg.ApiBaseUrl = (modalBoxes[2].Text ?? "").Trim();
+            cfg.ApiKey = (modalBoxes[3].Text ?? "").Trim();
+            cfg.ApiModel = (modalBoxes[4].Text ?? "").Trim();
+            cfg.CliEngine = string.IsNullOrEmpty(cur.CliEngine) ? "Claude Code" : cur.CliEngine;
+            cfg.CliModel = (modalBoxes[5].Text ?? "").Trim();
+            aiTabTestPending = true;
+            aiTabTestState = 0;
+            aiTabTestResult = "正在真实调用 " + AiBrain.StatusLabel(cfg) + " …（通常 5~25 秒）";
+            Invalidate();
+            System.Threading.Tasks.Task.Run(() =>
+            {
+                AiBrainResult r;
+                try { r = AiBrain.TestConnection(cfg); }
+                catch (Exception ex) { r = AiBrain.Fail(ex.Message); }
+                try
+                {
+                    BeginInvoke((Action)(() =>
+                    {
+                        aiTabTestPending = false;
+                        if (r != null && r.Ok)
+                        {
+                            aiTabTestState = 1;
+                            string cost = r.CostUsd > 0 ? " · $" + r.CostUsd.ToString("0.0000", System.Globalization.CultureInfo.InvariantCulture) : "";
+                            aiTabTestResult = "✔ 真实调用成功 · " + (r.Engine ?? "") + " · " + r.LatencyMs + " ms" + cost + " · 模型回复：" + AiBrain.Head(r.Reply, 64);
+                        }
+                        else
+                        {
+                            aiTabTestState = 2;
+                            aiTabTestResult = "✘ 真实调用失败：" + AiBrain.Head(r != null ? r.Error : "未知错误", 200);
+                        }
+                        initializedModalTag = "";
+                        Invalidate();
+                    }));
+                }
+                catch { }
+            });
         }
 
         private void DrawAgentBindingCard(Graphics g, RectangleF r, string agent, bool found, string version, string exePath, int boxIdx, string note)

@@ -4,6 +4,8 @@ using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Linq;
+using System.Net;
+using System.Net.Sockets;
 using System.Reflection;
 using System.Text;
 using System.Threading;
@@ -45,6 +47,32 @@ namespace BTX
                 }
                 Thread.Sleep(200);
             }
+        }
+
+        // Drive the engine until the given bot channel has no in-flight AI brain request (or timeout).
+        private static bool WaitBotIdle(Engine eng, Channel ch, double seconds)
+        {
+            Pump(eng, seconds, () => ch != null && !ch.BotThinking);
+            return ch != null && !ch.BotThinking;
+        }
+
+        private static AiBrainResult MakeBrainResult(string engine, string intent, string reply, params BotTaskSpec[] tasks)
+        {
+            AiBrainResult r = new AiBrainResult();
+            r.Ok = true;
+            r.Engine = engine;
+            r.Intent = intent;
+            r.Reply = reply;
+            if (tasks != null) r.Tasks = tasks.ToList();
+            r.LatencyMs = 12;
+            return r;
+        }
+
+        private static BotTaskSpec MakeTask(string title, string assistant, string prompt, bool parallel = false)
+        {
+            BotTaskSpec t = new BotTaskSpec();
+            t.Title = title; t.Assistant = assistant; t.Prompt = prompt; t.Parallel = parallel;
+            return t;
         }
 
         private static void PaintOnce(MainForm f)
@@ -248,7 +276,8 @@ namespace BTX
             }
             catch (Exception ex) { check(false, "工作区/快捷键测试异常: " + ex); }
 
-            // 7. Engine logic smoke (Bot decomposition, JSON roundtrip, Export)
+            // 7. Engine logic smoke — BTX Bot REAL AI brain plumbing (async job queue, dispatch / schedule / chat / failure fallback,
+            //    structured JSON parser, OpenAI-compatible HTTP adapter against a real loopback mock server), JSON roundtrip
             try
             {
                 Engine eng = new Engine();
@@ -258,51 +287,224 @@ namespace BTX
                 check(botCh != null && botCh.SpaceId == spLocal.Id, "本机空间获取到本空间 Bot 频道（非跨空间硬编码 c0）");
                 if (botCh != null)
                 {
-                    // Scheduled intent -> Automation (Host-isolated, min 10m interval)
-                    int au0 = eng.State.Automations.Count(a => a.SpaceId == spLocal.Id);
-                    eng.HandToBot("每天早上 9 点汇总昨天工作区的改动发给我", botCh.Id);
-                    Automation auNew = eng.State.Automations.FirstOrDefault(a => a.SpaceId == spLocal.Id);
-                    int au1 = eng.State.Automations.Count(a => a.SpaceId == spLocal.Id);
-                    check(au1 == au0 + 1 && auNew != null && auNew.SpaceId == spLocal.Id && auNew.IntervalMinutes >= 10, "Bot 周期意图创建 Host 隔离的真实 Automation（SpaceId=" + (auNew != null ? auNew.SpaceId : "?") + "）");
-
-                    eng.HandToBot("每 1 分钟提醒我看一下构建进度", botCh.Id);
-                    Automation auMin = eng.State.Automations.OrderByDescending(x => x.Id).FirstOrDefault(a => a.IntervalMinutes == 10 && a.Name.Contains("构建进度"));
-                    check(eng.State.Automations.Any(a => a.Prompt.Contains("每 1 分钟") && a.IntervalMinutes == 10), "Bot 周期意图强制最小 10 分钟间隔（1 分钟被钳制为 10 分钟，防止高频烧额度）");
-
-                    // Dispatch intent in test-sandbox mode (no paid API calls) -> verify routing, WorkItem/Session link, ownership
-                    eng.TestDisableRealCli = true;
+                    eng.TestDisableRealCli = true; // sessions created by dispatch run in mock mode, no real CLI subprocess
                     try
                     {
+                        // --- A. AI brain -> schedule intent (name / prompt / interval come from the model payload, not keyword rules)
+                        AiBrain.TestOverride = (c, sp, up) =>
+                        {
+                            AiBrainResult rr = MakeBrainResult("unit-brain", "schedule", "已识别为每天早报的周期需求，将创建自动化。");
+                            rr.ScheduleName = "每日工作区晨报";
+                            rr.SchedulePrompt = "汇总昨天工作区的改动并写成 5 行晨报";
+                            rr.ScheduleIntervalMinutes = 1440;
+                            return rr;
+                        };
+                        int au0 = eng.State.Automations.Count(a => a.SpaceId == spLocal.Id);
+                        eng.HandToBot("每天早上 9 点汇总昨天工作区的改动发给我", botCh.Id);
+                        check(botCh.BotThinking, "HandToBot 立即进入真实 AI 思考态（BotThinking=true，UI 显示「BTX Bot 正在思考…」气泡）");
+                        check(WaitBotIdle(eng, botCh, 8), "AI 大脑结果由 Tick() 在 UI 线程回收（BotThinking 归零，任务结果经队列传递）");
+                        Automation auNew = eng.State.Automations.FirstOrDefault(a => a.Name == "每日工作区晨报");
+                        int au1 = eng.State.Automations.Count(a => a.SpaceId == spLocal.Id);
+                        check(au1 == au0 + 1 && auNew != null && auNew.SpaceId == spLocal.Id && auNew.IntervalMinutes == 1440 && auNew.Prompt.Contains("晨报"), "AI schedule 意图：按模型返回的名称/指令/间隔真实创建 Host 隔离 Automation");
+                        ChatMessage schReply = botCh.Messages.LastOrDefault(m => m.Kind == "bot");
+                        check(schReply != null && schReply.Brain == "unit-brain" && schReply.Text.Contains("每日工作区晨报"), "Bot 调度消息带真实引擎标签 Brain 且写明创建结果");
+
+                        // --- B. model-given interval is clamped to >= 10 minutes
+                        AiBrain.TestOverride = (c, sp, up) =>
+                        {
+                            AiBrainResult rr = MakeBrainResult("unit-brain", "schedule", "好的，将创建每 1 分钟的自动化。");
+                            rr.ScheduleName = "构建进度提醒";
+                            rr.SchedulePrompt = "每 1 分钟提醒我看一下构建进度";
+                            rr.ScheduleIntervalMinutes = 1;
+                            return rr;
+                        };
+                        eng.HandToBot("每 1 分钟提醒我看一下构建进度", botCh.Id);
+                        WaitBotIdle(eng, botCh, 8);
+                        check(eng.State.Automations.Any(a => a.Prompt.Contains("每 1 分钟") && a.IntervalMinutes == 10 && a.Name == "构建进度提醒"), "AI 给出的 1 分钟间隔被强制钳制为 10 分钟（防止高频烧额度）");
+
+                        // --- C. AI dispatch: tasks + assistant names are whatever the model chose (not keyword routing)
+                        int wi0 = eng.State.WorkItems.Count;
                         int s0 = eng.VisibleSessions().Count;
-                        List<WorkItem> wis = eng.HandToBot("实现一个登录卡片：前端界面与后端鉴权并行开发", botCh.Id);
-                        check(wis.Count >= 2 && eng.VisibleSessions().Count > s0 && wis.All(w => w.SpaceId == spLocal.Id), "Bot 并行意图拆解为多个工作项并绑定本空间会话 (n=" + wis.Count + ")");
-                        check(wis.All(w => w.SessionIds.Count > 0 && w.SessionIds.All(sid => eng.GetSession(sid) != null && eng.GetSession(sid).WorkItemId == w.Id)), "每个工作项 SessionIds 与 Session.WorkItemId 双向关联一致");
-
+                        AiBrain.TestOverride = (c, sp, up) => MakeBrainResult("unit-brain", "dispatch",
+                            "AI 判定：这是可并行的两件事，分别交给架构师·林（前端卡片）和测试与审查·Codex（鉴权与测试）。",
+                            MakeTask("登录卡片前端实现", "架构师·林", "实现登录卡片组件……", true),
+                            MakeTask("登录鉴权接口与测试", "测试与审查·Codex", "实现并测试鉴权接口……", true));
+                        eng.HandToBot("实现一个登录卡片：前端界面与后端鉴权并行开发", botCh.Id);
+                        WaitBotIdle(eng, botCh, 8);
+                        List<WorkItem> wis = eng.State.WorkItems.Take(Math.Max(0, eng.State.WorkItems.Count - wi0)).ToList();
+                        WorkItem wFront = wis.FirstOrDefault(w => w.Title.Contains("登录卡片前端实现"));
+                        WorkItem wAuth = wis.FirstOrDefault(w => w.Title.Contains("登录鉴权接口与测试"));
+                        check(wis.Count == 2 && eng.VisibleSessions().Count > s0, "AI dispatch：按模型给出的 2 个任务各建 1 个工作项 + 独立会话 (n=" + wis.Count + ")");
+                        check(wFront != null && wFront.Assignees.Contains("架构师·林") && wAuth != null && wAuth.Assignees.Contains("测试与审查·Codex"), "AI 派单使用模型选定的助手（架构师·林 / 测试与审查·Codex），而非关键词路由结果");
+                        check(wis.All(w => w.SpaceId == spLocal.Id && w.CreatedBy.Contains("AI 调度") && w.SessionIds.Count > 0 && w.SessionIds.All(sid => eng.GetSession(sid) != null && eng.GetSession(sid).WorkItemId == w.Id)), "AI 派单工作项带 AI 调度来源标记，且 SessionIds 与 Session.WorkItemId 双向关联一致");
                         ChatMessage botReply = botCh.Messages.LastOrDefault(m => m.Kind == "bot");
-                        check(botReply != null && botReply.WorkItemIds.Count == wis.Count, "Bot 回流聊天消息携带全部 WorkItemIds 与 SessionIds 供右侧面板追踪");
+                        check(botReply != null && botReply.Brain == "unit-brain" && botReply.WorkItemIds.Count == 2 && botReply.SessionIds.Count >= 2, "Bot 回流聊天消息携带全部 WorkItemIds / SessionIds 与 Brain 引擎标签");
 
-                        List<WorkItem> simpleWis = eng.HandToBot("帮我看看这段鉴权代码有没有空指针问题", botCh.Id);
-                        check(simpleWis.Count == 1, "Bot 防过度拆解：无并行/点名意图的简单任务只派最匹配的 1 位助手（节省额度）");
+                        // --- D. AI chat intent: model-generated reply only, no work item / session
+                        int wiBeforeChat = eng.State.WorkItems.Count;
+                        AiBrain.TestOverride = (c, sp, up) => MakeBrainResult("unit-brain", "chat", "你好！我是由真实大模型驱动的 BTX Bot，可以帮你拆解任务或回答工作台问题。");
+                        eng.HandToBot("你好，介绍一下你自己", botCh.Id);
+                        WaitBotIdle(eng, botCh, 8);
+                        ChatMessage chatReply = botCh.Messages.LastOrDefault(m => m.Kind == "bot");
+                        check(eng.State.WorkItems.Count == wiBeforeChat && chatReply != null && chatReply.Brain == "unit-brain" && chatReply.Text.Contains("由真实大模型驱动"), "AI chat 意图：直接回复模型生成的文本，不创建任何工作项/会话");
+
+                        // --- E. AI failure -> transparent notice + deterministic keyword fallback (offline-safe)
+                        AiBrain.TestOverride = (c, sp, up) => AiBrain.Fail("模拟：调度大脑不可用");
+                        int failBefore = eng.State.Ai.Failures;
+                        int wiBeforeFail = eng.State.WorkItems.Count;
+                        eng.HandToBot("帮我看看这段鉴权代码有没有空指针问题", botCh.Id);
+                        WaitBotIdle(eng, botCh, 8);
+                        bool sawFailNotice = botCh.Messages.Any(m => m.Kind == "bot" && m.Text.Contains("AI 调度大脑本次调用失败") && m.Text.Contains("模拟：调度大脑不可用"));
+                        ChatMessage fbReply = botCh.Messages.LastOrDefault(m => m.Kind == "bot");
+                        check(sawFailNotice && eng.State.Ai.Failures == failBefore + 1 && eng.State.Ai.LastError.Contains("模拟：调度大脑不可用"), "AI 调用失败：追加透明失败提示、累计 Failures 并记录 LastError（不隐瞒、不伪造）");
+                        check(eng.State.WorkItems.Count == wiBeforeFail + 1 && fbReply != null && fbReply.Text.Contains("本地规则兜底") && fbReply.Brain == "", "AI 失败后自动退回本地关键词规则路由（1 位最匹配助手；消息标注【本地规则兜底】且 Brain 为空）");
+
+                        // --- F. pending queue while thinking: a 2nd message waits and runs after the 1st result
+                        System.Threading.ManualResetEvent gate = new System.Threading.ManualResetEvent(false);
+                        int[] queueCall = { 0 };
+                        AiBrain.TestOverride = (c, sp, up) =>
+                        {
+                            int callNo = System.Threading.Interlocked.Increment(ref queueCall[0]);
+                            if (callNo == 1) { gate.WaitOne(3000); return MakeBrainResult("unit-brain", "chat", "第一条回复"); }
+                            return MakeBrainResult("unit-brain", "chat", "第二条回复");
+                        };
+                        botCh.Messages.Clear();
+                        eng.HandToBot("第一条排队测试", botCh.Id);
+                        eng.HandToBot("第二条排队测试", botCh.Id);
+                        gate.Set();
+                        WaitBotIdle(eng, botCh, 10);
+                        bool sawSecond = botCh.Messages.Any(m => m.Kind == "bot" && m.Text == "第二条回复" && m.Brain == "unit-brain");
+                        check(sawSecond && botCh.Messages.Any(m => m.Kind == "bot" && m.Text == "第一条回复"), "同频道思考期间的后续消息自动排队，首条结果应用后按顺序继续调用 AI（不丢弃用户消息）");
+
+                        // --- G. off mode / default label (no hook needed: AskBot refuses before any I/O)
+                        AiBrain.TestOverride = null;
+                        AiBrainResult offRes = AiBrain.AskBot(new AiConfig { Mode = "off" }, "s", "u");
+                        check(!offRes.Ok && offRes.Error.Contains("已关闭"), "Mode=off 时 AskBot 直接拒绝调用（零网络/进程开销）");
+                        check(AiBrain.StatusLabel(new AiConfig { Mode = "auto" }).StartsWith("Claude Code · haiku"), "auto 模式未填 API Key 时默认走本机 Claude Code CLI（StatusLabel 正确）");
+                        check(AiBrain.StatusLabel(new AiConfig { Mode = "auto", ApiKey = "k", ApiModel = "gpt-x" }).Contains("gpt-x"), "auto 模式填了 API Key 时自动切换为 OpenAI 兼容 API（StatusLabel 正确）");
+                        string schemaCheck = AiBrain.BotSchema;
+                        check(schemaCheck.Contains("\"required\":[\"intent\",\"reply\",\"tasks\",\"schedule\"]") && schemaCheck.Contains("\"required\":[\"title\",\"assistant\",\"prompt\",\"parallel\"]"), "调度 JSON Schema 为严格模式（所有属性 required，Claude 与 Codex 共用同一份）");
+
+                        // --- H. ParseBotJson robustness (markdown fences, extra prose, >3 tasks, illegal intent, empty reply)
+                        string fenced = "```json\n{\"intent\":\"dispatch\",\"reply\":\"好的\",\"tasks\":[{\"title\":\"T1\",\"assistant\":\"@doc-claude\",\"prompt\":\"P1\",\"parallel\":true},{\"title\":\"T2\",\"assistant\":\"@arch-lin\",\"prompt\":\"P2\",\"parallel\":false},{\"title\":\"T3\",\"assistant\":\"@codex-ops\",\"prompt\":\"P3\",\"parallel\":true},{\"title\":\"T4\",\"assistant\":\"@doc-claude\",\"prompt\":\"P4\",\"parallel\":true}],\"schedule\":{\"name\":\"\",\"prompt\":\"\",\"interval_minutes\":0}}\n```";
+                        AiBrainResult pr = AiBrain.ParseBotJson(fenced, "parse-test", 5, 0.01m);
+                        check(pr.Ok && pr.Intent == "dispatch" && pr.Tasks.Count == 3 && pr.Tasks[0].Title == "T1" && pr.Tasks[0].Parallel && !pr.Tasks[1].Parallel, "ParseBotJson 解析 Markdown 围栏 JSON，并最多保留 3 个任务");
+                        AiBrainResult pr2 = AiBrain.ParseBotJson("模型说：{\"intent\":\"unknown-x\",\"reply\":\"\",\"tasks\":[{\"title\":\"x\"}],\"schedule\":{\"name\":\"\",\"prompt\":\"\",\"interval_minutes\":0}} 以上", "parse-test", 5, 0m);
+                        check(pr2.Ok && pr2.Intent == "chat" && !string.IsNullOrEmpty(pr2.Reply) && pr2.Tasks.Count == 0, "ParseBotJson 容错：非法 intent 归为 chat、空 reply 自动补全");
+                        AiBrainResult pr3 = AiBrain.ParseBotJson("{\"intent\":\"schedule\",\"reply\":\"\",\"tasks\":[],\"schedule\":{\"name\":\"x\",\"prompt\":\"y\",\"interval_minutes\":0}}", "parse-test", 5, 0m);
+                        check(pr3.Ok && pr3.Intent == "chat", "ParseBotJson 容错：schedule 意图但缺间隔时降级为 chat（不让用户白等）");
+                        AiBrainResult pr4 = AiBrain.ParseBotJson("not json at all", "parse-test", 5, 0m);
+                        check(!pr4.Ok && !string.IsNullOrEmpty(pr4.Error), "ParseBotJson 对非 JSON 输出返回明确错误（触发引擎退回规则路由）");
+                        check(AiBrain.ExtractJsonObject("前缀 {\"a\":\"}\",\"b\":{\"c\":1}} 后缀") == "{\"a\":\"}\",\"b\":{\"c\":1}}", "ExtractJsonObject 正确匹配字符串内的花括号");
+
+                        // --- I. OpenAI-compatible API adapter: real HTTP roundtrip against a loopback mock endpoint (TcpListener, no external network)
+                        System.Net.Sockets.TcpListener tl = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+                        tl.Start();
+                        int port = ((System.Net.IPEndPoint)tl.LocalEndpoint).Port;
+                        string seenAuth = "", seenBody = "";
+                        System.Web.Script.Serialization.JavaScriptSerializer mockSer = new System.Web.Script.Serialization.JavaScriptSerializer();
+                        string innerContent = "```json\n{\"intent\":\"chat\",\"reply\":\"来自本地模拟 API 的真实 HTTP 回包\",\"tasks\":[],\"schedule\":{\"name\":\"\",\"prompt\":\"\",\"interval_minutes\":0}}\n```";
+                        string mockReplyJson = mockSer.Serialize(new Dictionary<string, object>
+                        {
+                            { "choices", new object[] { new Dictionary<string, object> { { "message", new Dictionary<string, object> { { "role", "assistant" }, { "content", innerContent } } } } } }
+                        });
+                        System.Threading.Tasks.Task mockTask = System.Threading.Tasks.Task.Run(() =>
+                        {
+                            for (int k = 0; k < 2; k++)
+                            {
+                                try
+                                {
+                                    using (System.Net.Sockets.TcpClient cli = tl.AcceptTcpClient())
+                                    using (System.Net.Sockets.NetworkStream ns = cli.GetStream())
+                                    {
+                                        ns.ReadTimeout = 5000;
+                                        List<byte> buf = new List<byte>();
+                                        byte[] one = new byte[1];
+                                        while (ns.Read(one, 0, 1) == 1)
+                                        {
+                                            buf.Add(one[0]);
+                                            int n = buf.Count;
+                                            if (n >= 4 && buf[n - 4] == 13 && buf[n - 3] == 10 && buf[n - 2] == 13 && buf[n - 1] == 10) break;
+                                        }
+                                        string head = Encoding.UTF8.GetString(buf.ToArray());
+                                        int clen = 0;
+                                        foreach (string ln in head.Split(new[] { "\r\n" }, StringSplitOptions.RemoveEmptyEntries))
+                                        {
+                                            if (ln.StartsWith("Content-Length:", StringComparison.OrdinalIgnoreCase)) int.TryParse(ln.Substring(15).Trim(), out clen);
+                                            if (k == 0 && ln.StartsWith("Authorization:", StringComparison.OrdinalIgnoreCase)) seenAuth = ln.Substring(14).Trim();
+                                        }
+                                        byte[] bodyBytes = new byte[Math.Max(0, clen)];
+                                        int got = 0;
+                                        while (got < clen) { int r = ns.Read(bodyBytes, got, clen - got); if (r <= 0) break; got += r; }
+                                        string body = Encoding.UTF8.GetString(bodyBytes, 0, got);
+                                        if (k == 0) seenBody = body;
+                                        int status = (k == 0) ? 200 : 401;
+                                        string respBody = (k == 0) ? mockReplyJson : "{\"error\":{\"message\":\"invalid api key (mock 401)\"}}";
+                                        byte[] rb = Encoding.UTF8.GetBytes(respBody);
+                                        string respHead = "HTTP/1.1 " + status + " " + (status == 200 ? "OK" : "Unauthorized") + "\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: " + rb.Length + "\r\nConnection: close\r\n\r\n";
+                                        byte[] hb = Encoding.ASCII.GetBytes(respHead);
+                                        ns.Write(hb, 0, hb.Length); ns.Write(rb, 0, rb.Length); ns.Flush();
+                                    }
+                                }
+                                catch { }
+                            }
+                        });
+                        try
+                        {
+                            AiConfig apiCfg = new AiConfig { Mode = "api", ApiBaseUrl = "http://127.0.0.1:" + port + "/v1", ApiKey = "sk-test-key", ApiModel = "mock-model" };
+                            AiBrainResult apiRes = AiBrain.AskBot(apiCfg, "sys-prompt", "usr-prompt");
+                            check(apiRes.Ok && apiRes.Intent == "chat" && apiRes.Reply.Contains("本地模拟 API") && apiRes.Engine == "API · mock-model", "OpenAI 兼容 API 适配器：真实 HTTP 往返 + Bearer 鉴权 + choices[0].message.content 解析（含围栏 JSON）");
+                            check(seenAuth == "Bearer sk-test-key" && seenBody.Contains("\"model\":\"mock-model\"") && seenBody.Contains("\"role\":\"system\"") && seenBody.Contains("\"role\":\"user\""), "API 请求体符合 Chat Completions 协议（model / system+user messages / Bearer 头）");
+                            AiConfig apiCfg2 = new AiConfig { Mode = "api", ApiBaseUrl = "http://127.0.0.1:" + port + "/v1", ApiKey = "sk-wrong", ApiModel = "mock-model" };
+                            AiBrainResult apiFail = AiBrain.AskBot(apiCfg2, "sys-prompt", "usr-prompt");
+                            check(!apiFail.Ok && apiFail.Error.Contains("401"), "API 401 错误被如实返回（含 HTTP 状态码，触发引擎透明失败提示与规则兜底）");
+                        }
+                        finally
+                        {
+                            try { tl.Stop(); } catch { }
+                            try { mockTask.Wait(3000); } catch { }
+                        }
+                        AiBrain.TestOverride = null;
                     }
-                    finally { eng.TestDisableRealCli = false; }
+                    finally { eng.TestDisableRealCli = false; AiBrain.TestOverride = null; }
                 }
 
-                // Team space Bot dispatch -> private session, RequestedBy only drives
+                // Team space Bot dispatch -> private session, RequestedBy only drives (AI-chosen @codex-ops)
                 SpaceInfo teamSp = eng.State.Spaces.First(x => x.Id == "team");
                 eng.SwitchSpace(teamSp.Id);
                 Channel teamBotCh = eng.VisibleChannels().FirstOrDefault(c => c.Kind == "bot");
                 eng.TestDisableRealCli = true;
+                AiBrain.TestOverride = (c, sp, up) => MakeBrainResult("unit-brain", "dispatch", "AI 判定：派给测试与审查·Codex 检查接口鉴权逻辑。", MakeTask("检查接口鉴权逻辑", "@codex-ops", "检查接口鉴权逻辑并给出结论", false));
                 try
                 {
-                    List<WorkItem> tw = eng.HandToBot("协助检查接口鉴权逻辑", teamBotCh.Id);
+                    int twiBefore = eng.State.WorkItems.Count;
+                    if (teamBotCh != null) eng.HandToBot("协助检查接口鉴权逻辑", teamBotCh.Id);
+                    WaitBotIdle(eng, teamBotCh, 8);
+                    List<WorkItem> tw = eng.State.WorkItems.Take(Math.Max(0, eng.State.WorkItems.Count - twiBefore)).ToList();
                     Session ts = tw.Count > 0 && tw[0].SessionIds.Count > 0 ? eng.GetSession(tw[0].SessionIds[0]) : null;
-                    check(ts != null && ts.SharedWithMembers == false && ts.RequestedBy == eng.State.ActiveMemberName, "协作空间 Bot 派单会话默认私有（SharedWithMembers=false）且权限归派单人 RequestedBy");
+                    check(tw.Count == 1 && tw[0].Assignees.Contains("测试与审查·Codex") && ts != null && ts.SharedWithMembers == false && ts.RequestedBy == eng.State.ActiveMemberName, "协作空间 Bot 派单（AI 选定 @codex-ops）会话默认私有（SharedWithMembers=false）且权限归派单人 RequestedBy");
                 }
-                finally { eng.TestDisableRealCli = false; eng.SwitchSpace(spLocal.Id); }
+                finally { AiBrain.TestOverride = null; eng.TestDisableRealCli = false; eng.SwitchSpace(spLocal.Id); }
 
+                // AI config survives persistence & reload; stale BotThinking is reset by NormalizeLoadedState on restart
+                eng.State.Ai.ApiModel = "roundtrip-model";
+                eng.State.Ai.ApiKey = "sk-roundtrip";
+                eng.State.Ai.CliEngine = "Codex";
+                if (botCh != null) { botCh.BotThinking = true; botCh.BotThinkingSinceTicks = DateTime.Now.Ticks; }
+                eng.Save();
+                Engine engReload = new Engine();
+                Channel reloadBot = engReload.State.Channels.FirstOrDefault(c => c.Id == (botCh != null ? botCh.Id : ""));
+                check(engReload.State.Ai != null && engReload.State.Ai.ApiModel == "roundtrip-model" && engReload.State.Ai.ApiKey == "sk-roundtrip" && engReload.State.Ai.CliEngine == "Codex", "AiConfig（模式/BaseURL/Key/模型/CLI 引擎/统计）随 AppState 持久化并可在重启后恢复");
+                check(reloadBot != null && !reloadBot.BotThinking && reloadBot.BotThinkingSinceTicks == 0, "应用重启恢复：残留的 BotThinking 思考态被 NormalizeLoadedState 重置（不假装仍在调用）");
                 string ser = new System.Web.Script.Serialization.JavaScriptSerializer { MaxJsonLength = 20000000 }.Serialize(eng.State);
                 var des = new System.Web.Script.Serialization.JavaScriptSerializer { MaxJsonLength = 20000000 }.Deserialize<AppState>(ser);
                 check(des != null && des.Sessions.Count == eng.State.Sessions.Count && des.GlobalAccountBindings.Count == eng.State.GlobalAccountBindings.Count, "AppState 含新字段（GlobalAccountBindings / QueueItems / DocumentStack）JSON 往返无损");
+                if (botCh != null) { botCh.BotThinking = false; botCh.BotThinkingSinceTicks = 0; }
+                eng.State.Ai.ApiModel = "";
+                eng.State.Ai.ApiKey = "";
+                eng.State.Ai.CliEngine = "Claude Code";
+                eng.State.Ai.Calls = 0; eng.State.Ai.Failures = 0; eng.State.Ai.LastStatus = ""; eng.State.Ai.LastError = ""; eng.State.Ai.LastModel = ""; eng.State.Ai.LastLatencyMs = 0;
+                eng.Save();
 
                 // Ensure WorkspaceName has no C:\Workspaces fake default in sessions
                 check(!eng.State.Sessions.Any(s => (s.WorkspacePath ?? "").StartsWith("C:\\Workspaces")), "无任何会话残留旧硬编码假路径 C:\\Workspaces");
@@ -678,6 +880,44 @@ namespace BTX
                 {
                     info("Codex CLI 本机未安装，跳过 Codex 集成用例");
                 }
+
+                // Test G/H: REAL AI brain — BTX Bot intent understanding through local CLI one-shot structured JSON
+                AiBrain.TestOverride = null;
+                SpaceInfo bsp = eng.GetCurrentSpace();
+                Channel bch = new Channel { Id = "c-brain-test", Name = "BTX Bot", Kind = "bot", SpaceId = bsp.Id };
+                string brainUserPrompt = "请派 @doc-claude 写一份项目 README 使用说明";
+                string sysP, userP;
+                AiBrain.BuildBotPrompt(new AiConfig(), eng.State, bsp, bch, brainUserPrompt, out sysP, out userP);
+                if (cl.Found)
+                {
+                    AiConfig brainCfg = new AiConfig();
+                    brainCfg.Mode = "cli";
+                    brainCfg.CliEngine = "Claude Code";
+                    brainCfg.CliModel = "haiku";
+                    info("Test G AI 大脑调用中（Claude Code · haiku 一次性结构化 JSON，预计 10~20 秒）…");
+                    AiBrainResult br = AiBrain.AskBot(brainCfg, sysP, userP);
+                    info("Test G brain ok=" + br.Ok + " engine=" + br.Engine + " intent=" + br.Intent + " latency=" + br.LatencyMs + "ms cost=$" + br.CostUsd.ToString("0.0000", System.Globalization.CultureInfo.InvariantCulture) + " tasks=" + br.Tasks.Count + " reply=\"" + (br.Reply.Length > 140 ? br.Reply.Substring(0, 140) : br.Reply) + "\"" + (br.Ok ? "" : " err=" + br.Error));
+                    check(br.Ok && br.Intent == "dispatch" && br.Tasks.Count >= 1, "真实 AI 大脑（Claude Code CLI 一次性结构化调用）返回合法调度 JSON：intent=dispatch 且给出任务");
+                    string a0 = br.Tasks.Count > 0 ? (br.Tasks[0].Assistant ?? "") : "";
+                    check(br.Tasks.Count >= 1 && br.Tasks[0].Prompt.Length >= 20 && (a0.IndexOf("doc", StringComparison.OrdinalIgnoreCase) >= 0 || a0.Contains("文档")), "真实 AI 大脑把「写 README」正确路由到文档助手（" + a0 + "），并生成自包含任务指令（" + (br.Tasks.Count > 0 ? br.Tasks[0].Prompt.Length : 0) + " 字）");
+                    check(br.LatencyMs > 500 && br.CostUsd > 0m && br.Engine.StartsWith("Claude Code"), "真实调用记录延迟 / 费用 / 实际模型（" + br.Engine + "）");
+                }
+                else info("Claude CLI 未安装，跳过真实 AI 大脑（Claude）用例");
+
+                if (cxInfo.Found)
+                {
+                    AiConfig cxBrain = new AiConfig();
+                    cxBrain.Mode = "cli";
+                    cxBrain.CliEngine = "Codex";
+                    cxBrain.CliModel = "";
+                    info("Test H AI 大脑调用中（Codex CLI exec --output-schema 一次性调用，预计 20~40 秒）…");
+                    AiBrainResult cbr = AiBrain.AskBot(cxBrain, sysP, userP);
+                    info("Test H brain ok=" + cbr.Ok + " engine=" + cbr.Engine + " intent=" + cbr.Intent + " latency=" + cbr.LatencyMs + "ms tasks=" + cbr.Tasks.Count + " reply=\"" + (cbr.Reply.Length > 140 ? cbr.Reply.Substring(0, 140) : cbr.Reply) + "\"" + (cbr.Ok ? "" : " err=" + cbr.Error));
+                    check(cbr.Ok && cbr.Intent == "dispatch" && cbr.Tasks.Count >= 1 && cbr.Tasks[0].Prompt.Length >= 20, "真实 AI 大脑（Codex CLI --output-schema 一次性调用）返回合法调度 JSON 且给出任务");
+                    string ca0 = cbr.Tasks.Count > 0 ? (cbr.Tasks[0].Assistant ?? "") : "";
+                    check(ca0.IndexOf("doc", StringComparison.OrdinalIgnoreCase) >= 0 || ca0.Contains("文档"), "Codex 大脑同样把「写 README」路由到文档助手（" + ca0 + "）");
+                }
+                else info("Codex CLI 未安装，跳过真实 AI 大脑（Codex）用例");
             }
             catch (Exception ex)
             {
@@ -1087,7 +1327,50 @@ namespace BTX
                     Tuple.Create("26-agents-hub-global-binding.png", (Action)(() =>
                     {
                         f.modal = ""; f.CloseTransient();
+                        f.agentsHubTab = 0;
                         f.modal = "agentsHub";
+                    })),
+
+                    // 27. Chats · BTX Bot real AI thinking (user msg -> thinking bubble with live brain label)
+                    Tuple.Create("27-bot-ai-thinking.png", (Action)(() =>
+                    {
+                        f.modal = ""; f.CloseTransient();
+                        f.eng.SwitchSpace(localSp.Id); f.SyncGroupsWithSpace(localSp.Id);
+                        f.eng.State.Ai.Mode = "auto";
+                        f.Navigate("chats");
+                        Channel bc = f.CurrentBotChannel();
+                        f.selectedChannelId = bc.Id;
+                        bc.Messages.Clear();
+                        bc.BotThinking = false; bc.BotThinkingSinceTicks = 0;
+                        f.rightDock = "bot"; f.botDockTab = 0; f.rightDockWidth = 330;
+                        f.chatScrollBottom = 99999f; f.dockChatScrollBottom = 99999f;
+                        f.eng.HandToBot("用两句话介绍一下 BTX 第一代是什么", bc.Id);
+                    })),
+
+                    // 28. Chats · BTX Bot real AI reply (wait for the REAL one-shot CLI call; reply carries the real engine/model tag)
+                    Tuple.Create("28-bot-ai-brain-reply.png", (Action)(() =>
+                    {
+                        Channel bc = f.CurrentBotChannel();
+                        DateTime dl = DateTime.Now.AddSeconds(100);
+                        while (bc.BotThinking && DateTime.Now < dl)
+                        {
+                            try { f.eng.Tick(); } catch { }
+                            Application.DoEvents();
+                            Thread.Sleep(150);
+                        }
+                        f.rightDock = "bot"; f.botDockTab = 0;
+                        f.chatScrollBottom = 99999f; f.dockChatScrollBottom = 99999f;
+                    })),
+
+                    // 29. Agents Hub · AI 大脑 tab (config + status of the real call just made in 27/28)
+                    Tuple.Create("29-ai-brain-config.png", (Action)(() =>
+                    {
+                        f.modal = ""; f.CloseTransient();
+                        f.eng.SwitchSpace(localSp.Id); f.SyncGroupsWithSpace(localSp.Id);
+                        f.modal = "agentsHub";
+                        f.agentsHubTab = 3;
+                        SetPriv(f, "aiTabTestState", 0);
+                        SetPriv(f, "aiTabTestResult", "");
                     })),
                 };
 
@@ -1133,6 +1416,7 @@ namespace BTX
                     }
                 }
                 try { File.AppendAllText(Path.Combine(Path.GetTempPath(), "btx-capture-progress.log"), "ALL_DONE\r\n"); } catch { }
+                f.agentsHubTab = 0;
                 SetWindowPos(f.Handle, new IntPtr(-2), 0, 0, 0, 0, 0x0013);
                 f.eng.KillAllTerminals();
             }
