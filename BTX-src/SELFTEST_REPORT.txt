@@ -1,0 +1,73 @@
+﻿=== BTX Gen-1 Core Rules & State Machine SelfTest ===
+Time: 2026-12-23 17:14:18
+PASS SeedData 预置三种 Host 空间（本机 Local / 协作空间 / 远端 SSH 空间）
+PASS 空间属性正确（SSH 无聊天，协作 IsCollab=true）
+PASS New 界面本机空间可用 Bot Chat
+PASS Classic 界面非协作（本机）空间无 Chat（仅协作空间有 Chat）
+PASS Classic 界面协作空间有 Chat / BTX Bot
+PASS SSH 空间在 New 与 Classic 下均无 Chat / BTX Bot
+PASS SSH 空间 VisibleChannels 为空（不串入本机频道）
+PASS SSH 空间 VisibleSessions 只含本空间会话
+PASS 本机空间 VisibleChannels 只含本空间频道
+PASS 首次打开文档：新建文档列（createdNewColumn=true）并放入 DocumentStack
+PASS 文档只进 DocumentStack，绝不进入会话 Tile 的 Slot.Items
+PASS 重复打开同一文档：复用已有 Tab（不重复添加、不新开列）
+PASS 打开第二个不同文档：堆叠进已有文档列 Tab（不无限加列）
+PASS SessionTileContainsOnlySessionOrTerminal 不变量成立（会话槽只装会话）
+PASS 关闭一个文档 Tab：文档列保留剩余 Tab
+PASS 关闭最后一个文档 Tab：空文档列移除（DocumentStack=null，会话恢复满宽）
+PASS 队列参数快照不随后续修改输入框 Model/Effort/额度而改变
+PASS 出队执行时快照写入 ActiveTurnModel / ActiveTurnEffort（供子进程参数使用）
+PASS 出队执行快照不覆盖用户在输入框当前选择的 Model / Effort
+PASS 队列重排同步 QueueItems 与 QueueCount 别名
+PASS FIFO 出队正确且 QueueCount 同步递减
+PASS Agent 账号绑定全局生效（切换空间后 Claude Code 仍使用同一全局绑定账号）
+PASS 未共享会话：非创建者发送被拒（SuggestFork=true, SuggestShareRequest=true）
+PASS 会话锁 ActiveDriver：他人正在驾驶时拒绝发送并建议 Lazy Fork
+PASS Observer 观察成员禁止发送消息
+PASS Observer 禁止回答权限请求
+PASS 权限回答限制：非派单人显示 Only Lin can answer
+PASS 权限回答限制：派单人本人允许回答
+PASS SendToSession 在他人 ActiveDriver 锁定期真实拦截（不入队、不起进程）
+PASS Lazy Fork：分叉瞬间只记录 ForkFromCliSessionId，不启动进程、零 API 消耗（等新会话首次发消息才 --fork-session）
+PASS Fork 归属规则：新会话归分叉者所有（CreatedBy=当前成员），继承源会话 Agent/Model/Effort，分叉者本人发送门禁通过
+PASS 自动化最小间隔 10 分钟（ClampInterval）
+PASS 自动化正常到点且延迟小于间隔 -> trigger 并推进 NextDue
+PASS 自动化过期超过一个间隔（App 未运行错过） -> skip_missed 不补跑
+PASS 自动化停用时不触发
+PASS 工作项优先级排序：NeedsYou -> Running -> 未读结果 -> 已读完成，归档不显示
+PASS 工作区黑名单：拒绝用户主目录（主目录（用户根目录）不能添加为工作区（官方安全规则）。）
+PASS 工作区黑名单：拒绝磁盘根目录
+PASS 工作区黑名单：拒绝 Windows 系统目录
+PASS 工作区黑名单：正常项目子目录允许添加
+PASS Ctrl+C/V/X/A/Z/Y 全部保留编辑功能，永不劫持为全局快捷键
+PASS 快捷键目录含 F8 打开 Charms（不占用 Ctrl+C）
+PASS 快捷键目录同源收录 F1（与 Ctrl+/ 一样走 shortcuts 动作）
+PASS ShortcutCatalog 单一数据源条目充足（n=20）
+PASS 本机空间获取到本空间 Bot 频道（非跨空间硬编码 c0）
+PASS Bot 周期意图创建 Host 隔离的真实 Automation（SpaceId=local）
+PASS Bot 周期意图强制最小 10 分钟间隔（1 分钟被钳制为 10 分钟，防止高频烧额度）
+PASS Bot 并行意图拆解为多个工作项并绑定本空间会话 (n=3)
+PASS 每个工作项 SessionIds 与 Session.WorkItemId 双向关联一致
+PASS Bot 回流聊天消息携带全部 WorkItemIds 与 SessionIds 供右侧面板追踪
+PASS Bot 防过度拆解：无并行/点名意图的简单任务只派最匹配的 1 位助手（节省额度）
+PASS 协作空间 Bot 派单会话默认私有（SharedWithMembers=false）且权限归派单人 RequestedBy
+PASS AppState 含新字段（GlobalAccountBindings / QueueItems / DocumentStack）JSON 往返无损
+PASS 无任何会话残留旧硬编码假路径 C:\Workspaces
+PASS MainForm.SwitchInterface("Classic") 生效并绘制 Classic 骨架
+PASS New ↔ Classic 双界面切换会话与消息完全无损
+PASS Classic 非协作空间强制进入 chats 页时不展示聊天输入框（规则拦截生效）
+PASS New 界面 SSH 无聊天空间进入 chats 页同样不展示聊天输入框
+PASS 模态框打开时舞台底层聊天输入框隐藏（UiOverlayActive 阻止 HWND 穿透）
+PASS 全页面 × 双界面 × 全空间组合绘制冒烟无异常 (48/48)
+PASS 全部 14 种模态框（含 feedback/importCli/agentsHub/spaceSettings/classicChatRule）连续两帧绘制无异常 (14/14)
+PASS Win7 开始菜单 / 命令面板 / Turn Island / 通知中心 / Charms / Metro 开始屏 / 3 种皮肤全部绘制无异常
+PASS HandleClaudeJsonLine 反射可调用
+PASS 逐 token 流式分片实时写入正文（不等 result 即显示）: Hello BTX
+PASS 完整 assistant 与流式分片收敛去重为 1 条气泡且 thinking 位于上方 (count=1)
+PASS tool_use 生成工具卡且 user/tool_result 正确回填状态（ArrayList 兼容修复验证）
+PASS Slot.Current 放置会话后重绘不被跨空间防御误删（null SpaceId 自动规范化）
+PASS 非 Git 目录 RunGitStatusReadOnly 清空残留 CurrentBranch 与 ActiveFolderIsGit
+PASS Classic 非协作空间打开 Chat：直接开 Sessions 并弹规则说明层（无聊天框）
+PASS ProbeAllPathTools 带缓存且不阻塞主线程 (first=242ms, cached=0ms)
+RESULT: ALL PASS (failures=0)
