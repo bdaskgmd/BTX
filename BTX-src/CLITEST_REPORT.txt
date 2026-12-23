@@ -1,31 +1,40 @@
 ﻿=== BTX Gen-1 Real CLI End-to-End Integration Test ===
-Test working directory (isolated): C:\Users\defen\AppData\Local\Temp\btx_e2e_7b9cc0c029
+Test working directory (isolated): C:\Users\defen\AppData\Local\Temp\btx_e2e_681e3e3be8
 INFO Claude CLI: Found=True ExePath=C:\Users\defen\AppData\Roaming\npm\node_modules\@anthropic-ai\claude-code\bin\claude.exe Version=2.1.332 (Claude Code) Note=npm 原生 claude.exe
 INFO Codex CLI: Found=True ExePath=C:\Users\defen\AppData\Roaming\npm\node_modules\@openai\codex\node_modules\@openai\codex-win32-x64\vendor\x86_64-pc-windows-msvc\bin\codex.exe Version=codex-cli 0.174.0 Note=npm 原生 codex.exe
 PASS Claude 原生可执行文件解析成功且文件存在（非 .ps1 假路径）: C:\Users\defen\AppData\Roaming\npm\node_modules\@anthropic-ai\claude-code\bin\claude.exe
 PASS Claude 解析路径不是 PowerShell 包装脚本 .ps1
 PASS Claude 流式会话已启动（真实子进程 + stream-json stdin 写入）
-INFO Test A state=Done session_id=2a6de29d-578c-4ba0-bd02-7582f389bd52 model_eff=claude-haiku-5-5 cost_usd=0.0020 reply="BTX_OK"
+INFO Test A state=Done session_id=27ac634f-ab83-4fc1-b5e8-20b0341c747e model_eff=claude-haiku-5-5 cost_usd=0.0020 reply="BTX_OK"
 PASS Claude 首轮完成：收到 init 并回填原生 session_id，进程正常结束本轮
 PASS Claude 流式 assistant 输出包含真实预期标记 BTX_OK
 PASS Claude 权限拒绝测试指令已发送
 PASS 收到真实 can_use_tool 权限回调（工具=Write，PendingPermRequestId 非空）
-PASS 权限卡时间字段 PendingPermTimeText 已填充: 17:09
+PASS 权限卡时间字段 PendingPermTimeText 已填充: 21:18
 PASS AnswerPermissionEx("deny", customNote) 成功回写 control_response deny 并清空权限卡
 INFO Test B after-deny LocalTurnActive=False State=Done
 PASS 文件系统铁证：deny 后 Claude 没有创建目标文件 perm_deny_target.txt（权限拦截真实生效）
 PASS AnswerPermissionEx("allow") 成功回写 control_response allow
 PASS 文件系统铁证：allow 后真实子进程写入 perm_allow_target.txt 且内容正确
-INFO Test D after interrupt LocalTurnActive=False State=Idle cliSessionId=2a6de29d-578c-4ba0-bd02-7582f389bd52
+INFO Test D after interrupt LocalTurnActive=False State=Idle cliSessionId=27ac634f-ab83-4fc1-b5e8-20b0341c747e
 PASS interrupt 控制请求生效：运行中轮次被中断并结束 LocalTurnActive
-PASS 中断后原 session_id 继续对话恢复成功（2a6de29d…），回复包含 AFTER_RESUME_OK
+PASS 中断后原 session_id 继续对话恢复成功（27ac634f…），回复包含 AFTER_RESUME_OK
 PASS Lazy Fork 前置不变量：分叉创建后未启动进程、新 CliSessionId 为空、ForkFromCliSessionId 指向源会话
-INFO Test E fork session_id=c839703c-be55-47d3-9612-80306fbb5112 (src=2a6de29d…) reply="FORK_OK"
+INFO Test E fork session_id=66b35591-4bc4-40ea-a41d-d620bc509164 (src=27ac634f…) reply="FORK_OK"
 PASS Lazy Fork 首次发消息后真实携带 --resume --fork-session 并生成全新 session_id（与源会话不同）
 PASS Lazy Fork 新会话正常收到模型回复 FORK_OK
 PASS Codex exec 子进程已启动（prompt 从 stdin 写入并关闭）
-INFO Test F Codex state=Done thread_id=01a2a229-d021-7d02-a961-aff45db306dd reply="CODEX_OK"
+INFO Test F Codex state=Done thread_id=01a2a30e-4c06-7c30-9a5b-255e191b7e12 reply="CODEX_OK"
 PASS Codex 原生 JSONL 事件流解析成功：捕获 thread.started 并回填 thread_id，进程正常结束本轮
-CLEANUP 已删除测试专用 CLI 会话记录文件数: 3（仅匹配唯一标识 btx_e2e_7b9cc0c029 的文件，绝不触碰其他历史会话）
+INFO Test G AI 大脑调用中（Claude Code · haiku 一次性结构化 JSON，预计 10~20 秒）…
+INFO Test G brain ok=True engine=Claude Code · claude-haiku-5-5 intent=dispatch latency=10645ms cost=$0.0010 tasks=1 reply="已派给文档与交付·Claude（@doc-claude），由它撰写项目 README 使用说明。它是文档整理和技术写作的最匹配助手，单任务无需并行。"
+PASS 真实 AI 大脑（Claude Code CLI 一次性结构化调用）返回合法调度 JSON：intent=dispatch 且给出任务
+PASS 真实 AI 大脑把「写 README」正确路由到文档助手（@doc-claude），并生成自包含任务指令（429 字）
+PASS 真实调用记录延迟 / 费用 / 实际模型（Claude Code · claude-haiku-5-5）
+INFO Test H AI 大脑调用中（Codex CLI exec --output-schema 一次性调用，预计 20~40 秒）…
+INFO Test H brain ok=True engine=Codex CLI intent=dispatch latency=30229ms tasks=1 reply="已将项目 README 使用说明任务派给文档与交付·Claude（@doc-claude），由其根据项目实际代码和配置整理安装、运行及使用指南。"
+PASS 真实 AI 大脑（Codex CLI --output-schema 一次性调用）返回合法调度 JSON 且给出任务
+PASS Codex 大脑同样把「写 README」路由到文档助手（@doc-claude）
+CLEANUP 已删除测试专用 CLI 会话记录文件数: 3（仅匹配唯一标识 btx_e2e_681e3e3be8 的文件，绝不触碰其他历史会话）
 CLEANUP 临时测试工作目录清理结果: exists=False
 RESULT: ALL PASS (failures=0)
