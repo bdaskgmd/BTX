@@ -110,6 +110,9 @@
     <Compile Include="MainForm.Overlays.cs" />
 
     <Compile Include="MainForm.Shell.cs" />
+    <Compile Include="Lattice.cs" />
+
+    <Compile Include="MainForm.Intro.cs" />
 
     <Compile Include="SelfTestHarness.cs" />
     <Compile Include="Program.cs" />

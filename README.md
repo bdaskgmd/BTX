@@ -6,14 +6,16 @@
 > 深度对接本机真实 CLI：直接驱动原生 `claude`（Claude Code）与 `codex`（Codex CLI）子进程，真实流式输出、真实 `can_use_tool` 权限门控、真实中断恢复、真实 Git 操作——没有假按钮、假 Toast、假进度、假提交。
 >
 > **真实 AI 大脑**：BTX Bot 不再是关键词规则——意图理解、拆单派单、定时识别与对话回复全部由真实大模型完成（默认本机 Claude Code CLI 一次性结构化调用，实测约 9~20 秒 / 约 $0.002 一次；也可切换任意 OpenAI 兼容 API、Anthropic 原生 API 或 Codex CLI）。
+>
+> **格点（Lattice）动态视觉层（v1.2）**：整窗叠加 24px 点阵 + 行波高亮 + 斜向波带内「网格骨架生长 → 完整 → 收缩解构沉淀为格点」的连续动画；每次切换页面播放 760ms「网格骨架向中线收缩」入场解构；关键组件悬停时清晰高亮并浮出带实时状态的介绍卡。
 
 ![Sessions · Aero](screenshots/01-sessions-aero.png)
 
 ## 目录结构
 
 ```
-BTX-src/            C# 源码（16 个 .cs + BTX.csproj + build.ps1 + 测试报告）
-screenshots/        29 张由程序自身 --capture 模式抓取的真实界面截图
+BTX-src/            C# 源码（18 个 .cs + BTX.csproj + build.ps1 + 测试报告）
+screenshots/        32 张由程序自身 --capture 模式抓取的真实界面截图
 README.md
 ```
 
@@ -74,6 +76,23 @@ BTX Bot 的每一条消息都会连同工作台实时快照（助手名册与职
 - **Git 真实性**：非 Git 目录明确显示「非 Git 仓库」并提供真实 `git init` 引导；真实仓库的分支、`git status` 更改列表、`+N/-M` 统计、红绿 unified diff、`git log` 历史与「提交到分支」全部来自真实 `git` 命令。
 - **视觉**：Aero 暖白 / Aero 暗夜 / Metro 纯色三套皮肤；Win7 开始菜单；Win8 Metro 全屏开始屏（`F12`）；Win8 Charms 设置栏（`Ctrl+C`）。
 
+## 格点视觉层（Lattice）与浮动介绍（v1.2）
+
+整窗以 24px 格点阵为底（`Lattice.cs`），由 `Environment.TickCount` 驱动连续全动态，无静态贴图、无外部资源：
+
+| 层 | 行为 |
+| --- | --- |
+| 行波格点 `Backdrop` | 焦点沿 Lissajous 轨迹游走，衰减正弦波纹扫过点阵并逐级点亮格点（三级亮度 / 尺寸，每 4×4 一个主格点） |
+| 斜向波带骨架 `SkeletonBand` | 一条斜向波带持续穿越画布：前 110px 从格点位置生长出 48px 网格骨架线 → 中段 140px 完整骨架 → 后 180px 收缩解构、交点沉淀为发亮格点；远场只留固定哈希十字刻度（不闪烁） |
+| 页面入场解构 `Deconstruct` | 每次切换页面（导航 / 返回 / 前进）播放 760ms 入场：整页网格骨架向中线收缩、交点格点长大接管、扫描线与薄光带自上而下推进；弹窗打开同样播放 640ms 入场 |
+| 卡片洗底 + 取景括号 | Hero 卡、建议卡、思考气泡叠加格点洗底 `CardWash` + 四角取景括号 `Brackets` + 边缘刻度 `EdgeTicks`；悬停的建议卡加取景括号 |
+| 轨道装饰 `RailDeco` | 左右轨 16px 点纹 + 沿内侧边缘往复滑行的发光节点与刻度短线 |
+| 点线 / 抓手 / 节点 | 浮卡与弹窗的点线分隔 `DotsRow`、3×2 格点抓手 `Grip`、脉冲节点 `Node` |
+
+三套皮肤自动换色：Aero 暖白（低对比灰蓝点）/ Aero 暗夜（淡蓝点 + 行波高亮）/ Metro 纯色（强调色点）。
+
+**组件清晰表现 · 浮动介绍（`MainForm.Intro.cs`）**：鼠标悬停关键组件时，组件本身获得「柔光描边 + 四角取景括号 + 右上角脉冲格点」的清晰高亮，旁边浮出 328px 介绍卡（easeOutCubic 160ms 入场，位置自动避让：右侧 → 左侧 → 下方），包含渐变图标块（带格点微纹）、标题、副标题、快捷键 pill、点线分隔、说明正文、**实时状态行**（来自真实数据，如「会话 3 个 · 运行中 1 · 待你回答 0」）与操作提示。已接入组件：标题栏空间芯片 / Turn Island、返回 / 前进 / 地址栏 / 刷新 / 搜索 / Charms、左轨空间头像与 7 个导航项、右轨 Robot / Overview / Running pages / Get started 与底部 4 个固定入口、任务栏开始 / Metro / 主任务 / 数据在本机 / 额度 / 网络 / 时钟、Hero「换一批」与 3 张建议卡、AI 大脑 4 个运行模式胶囊、CLI 引擎胶囊、Bot Dock 两个 Tab、弹窗关闭按钮。
+
 ## 界面预览
 
 | | |
@@ -84,9 +103,11 @@ BTX Bot 的每一条消息都会连同工作台实时快照（助手名册与职
 | ![](screenshots/23-classic-collab-chat.png) Classic 协作频道联动 | ![](screenshots/24-classic-local-chat-blocked.png) Classic 非协作规则说明层 |
 | ![](screenshots/29-ai-brain-config.png) Agents Hub · AI 大脑（真实调度配置与最近调用状态） | ![](screenshots/28-bot-ai-brain-reply.png) BTX Bot 真实 AI 大脑回复（带 `AI · Claude Code` 标签） |
 | ![](screenshots/27-bot-ai-thinking.png) 真实调用进行中 · 「正在思考…」气泡 | ![](screenshots/26-agents-hub-global-binding.png) Agents / Models / Plugins / AI 大脑 四 Tab |
+| ![](screenshots/32-lattice-deconstruct.png) 页面入场 · 网格骨架解构（固定进度 0.44） | ![](screenshots/02-chats-bot-hero.png) 斜向波带内网格骨架生长 / 解构 + 格点洗底 Hero 卡 |
+| ![](screenshots/30-hover-intro-hero-card.png) 建议卡悬停 · 清晰高亮 + 浮动介绍卡（Aero 暖白） | ![](screenshots/31-hover-intro-nav-dark.png) 左轨「会话」悬停 · 实时状态浮动介绍卡（Aero 暗夜） |
 | ![](screenshots/15-win7-start-menu.png) Win7 开始菜单 | |
 
-全部 29 张截图见 [`screenshots/`](screenshots)。
+全部 32 张截图见 [`screenshots/`](screenshots)。
 
 ## 编译
 
@@ -107,7 +128,7 @@ powershell -ExecutionPolicy Bypass -File .\BTX-src\build.ps1 -CopyToRoot
 # 2) 真实 CLI 端到端集成测试（调用本机 claude / codex，消耗极小额额度）
 .\BTX.exe --clitest clitest-result.txt       # 结果：RESULT: ALL PASS (failures=0)
 
-# 3) 自动抓取 29 张真实界面截图（PrintWindow，不抢前台焦点）
+# 3) 自动抓取 32 张真实界面截图（PrintWindow，不抢前台焦点）
 .\BTX.exe --capture .\screenshots
 ```
 

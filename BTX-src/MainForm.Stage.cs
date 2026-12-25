@@ -1403,7 +1403,10 @@ namespace BTX
         private void DrawBotWelcomeHero(Graphics g, RectangleF r)
         {
             Kit.FillRR(g, r, 10, Theme.Panel);
+            Lattice.CardWash(g, r, Theme.Radius(10f), 0.95f, true);   // 格点洗底：点阵行波 + 网格骨架解构
             Kit.DrawRR(g, r, 10, Theme.BorderSoft, 1f);
+            Lattice.Brackets(g, r, Theme.Dark ? Color.FromArgb(120, 150, 200, 255) : Color.FromArgb(120, Theme.Accent), 14f, 1.8f, -5f);
+            Lattice.EdgeTicks(g, new RectangleF(r.X + 1, r.Y + 1, r.Width - 2, r.Height - 2), Theme.Dark ? Color.FromArgb(46, 160, 200, 255) : Color.FromArgb(40, Theme.Accent), 24f, 3f);
             RectangleF mascotR = new RectangleF(r.X + 18, r.Y + 14, 36, 34);
             Gfx.Mascot(g, mascotR, RunningCount > 0 ? "running" : "idle");
 
@@ -1416,6 +1419,7 @@ namespace BTX
             Gfx.Icon(g, "refresh", shuffleB.X + 15, shuffleB.Y + 13, 12, Theme.Accent);
             Kit.Text(g, "换一批建议", new RectangleF(shuffleB.X + 26, shuffleB.Y, shuffleB.Width - 28, shuffleB.Height), Theme.F(7.8f, FontStyle.Bold), Theme.Accent, StringAlignment.Near, StringAlignment.Center, false, false);
             RegHit(shuffleB, "hero-shuffle-btn", () => { heroSuggestBatch++; Invalidate(); }, "Shuffle：换一批新的任务建议");
+            RegIntro(shuffleB, "hero-shuffle-btn", "refresh", "Shuffle · 换一批建议", "智能建议", "在 3 组任务建议之间循环切换；建议只是提示词模板，点击卡片才会真实交给 Bot 执行。", "", "当前第 " + ((Math.Abs(heroSuggestBatch) % 3) + 1) + " / 3 组", Theme.Accent, "点击换一批");
 
             string[][] sets =
             {
@@ -1441,10 +1445,12 @@ namespace BTX
                 float gapX = 10;
                 float realCw = horiz ? (r.Width - 24 - gapX * 2) / 3f : r.Width - 24;
                 cr = new RectangleF(r.X + 12 + (horiz ? i * (realCw + gapX) : 0), horiz ? cardY : cardY + i * (chH + 8), realCw, chH);
+                if (i == 0) lastHeroCard0Rect = cr;
                 bool hov = Hov(cr);
                 Gfx.Shadow(g, cr, 8);
                 Kit.FillRR(g, cr, 8, Theme.Panel);
                 Kit.DrawRR(g, cr, 8, hov ? Theme.Accent : Theme.Border, hov ? 1.4f : 1f);
+                if (hov) Lattice.Brackets(g, cr, Theme.Accent, 11f, 2.1f, 4.5f);
                 Kit.FillRR(g, new RectangleF(cr.X + 1, cr.Y + 1, cr.Width - 2, 4), 2, colors[i]);
                 Kit.FillRR(g, new RectangleF(cr.X + 12, cr.Y + 12, 26, 26), 6, colors[i]);
                 Gfx.Icon(g, icons[i], cr.X + 25, cr.Y + 25, 14, Color.White);
@@ -1480,6 +1486,7 @@ namespace BTX
                     chatScrollBottom = 0;
                     Toast("已把任务交给 BTX Bot 派单执行，进度与结果会实时回流到这里。");
                 }, "点击立即交给 BTX Bot 派单执行（点铅笔图标则只填入输入框）");
+                RegIntro(new RectangleF(cr.X, cr.Y, cr.Width, cr.Height), "hero-card-" + i, icons[i], titles[i], "智能建议卡 · " + metas[i], prompts[i], "", "第 " + ((Math.Abs(heroSuggestBatch) % sets.Length) + 1) + "/" + sets.Length + " 组 · 交给真实 AI 大脑理解", colors[i], "点击卡片立即执行 · 铅笔仅填入输入框");
             }
 
             float fy = horiz ? (cardY + 166) : (cardY + 3 * 100 + 8);
@@ -1506,7 +1513,9 @@ namespace BTX
         {
             RectangleF card = new RectangleF(x, y, w, h);
             Kit.FillRR(g, card, 8, Theme.Panel);
+            Lattice.CardWash(g, card, Theme.Radius(8f), 0.9f, true);   // 思考中的格点行波 + 骨架解构
             Kit.DrawRR(g, card, 8, Color.FromArgb(172, 206, 240), 1f);
+            Lattice.Brackets(g, card, Color.FromArgb(150, Theme.Accent), 8f, 1.6f, -3f);
             Kit.FillRR(g, new RectangleF(card.X, card.Y + 10, 3.5f, card.Height - 20), 1.5f, Theme.Accent);
             Gfx.Mascot(g, new RectangleF(card.X + 12, card.Y + 10, 26, 25), "running");
             int dots = (Environment.TickCount / 350) % 4;

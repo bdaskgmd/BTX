@@ -40,17 +40,8 @@ namespace BTX
         public static void Paper(Graphics g, RectangleF r)
         {
             using (SolidBrush b = new SolidBrush(Theme.Felt)) g.FillRectangle(b, r);
-            if (!Theme.Dark && !Theme.Flat)
-            {
-                using (SolidBrush d = new SolidBrush(Color.FromArgb(24, 70, 90, 125)))
-                {
-                    for (float y = r.Y + 8; y < r.Bottom; y += 22)
-                    {
-                        for (float x = r.X + 8; x < r.Right; x += 22)
-                            g.FillRectangle(d, x, y, 1.4f, 1.4f);
-                    }
-                }
-            }
+            // 格点（Lattice）：点阵 + 行波高亮 + 斜向波带内「网格骨架生长 → 解构回格点」的全动态底纹
+            Lattice.Backdrop(g, r);
         }
 
         // Win7 Aero glass gradient with horizon gloss and diagonal light streaks

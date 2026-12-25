@@ -1052,6 +1052,7 @@ namespace BTX
                 Theme.Skin = SkinMode.AeroWarm;
 
                 List<ChatMessage> savedChats = null;
+                Point[] shotMouse = { new Point(-500, -500) }; // 每张截图可指定悬停位置（演示 Lattice 浮动介绍卡）
                 List<Tuple<string, Action>> shots = new List<Tuple<string, Action>>
                 {
                     // 1. New sessions split + right rail bottom 4 + Bot companion dock
@@ -1372,15 +1373,59 @@ namespace BTX
                         SetPriv(f, "aiTabTestState", 0);
                         SetPriv(f, "aiTabTestResult", "");
                     })),
+
+                    // 30. Lattice hover intro · Aero 暖白 Chats：第一张建议卡清晰高亮（取景框+脉冲节点）+ 浮动介绍卡
+                    Tuple.Create("30-hover-intro-hero-card.png", (Action)(() =>
+                    {
+                        f.modal = ""; f.CloseTransient();
+                        Theme.Skin = SkinMode.AeroWarm;
+                        f.eng.SwitchSpace(localSp.Id); f.SyncGroupsWithSpace(localSp.Id);
+                        f.rightDock = "items"; f.rightDockWidth = 330; f.heroSuggestBatch = 0;
+                        f.Navigate("chats");
+                        Channel hc30 = f.CurrentBotChannel(); f.selectedChannelId = hc30.Id;
+                        hc30.Messages.Clear();
+                        f.chatScrollBottom = 99999f;
+                        f.Refresh(); // 先画一帧记录建议卡真实矩形，再把鼠标移到卡片上触发浮动介绍
+                        RectangleF hc0 = (RectangleF)GetPriv(f, "lastHeroCard0Rect");
+                        if (hc0.Width > 10) shotMouse[0] = new Point((int)(hc0.X + hc0.Width * 0.5f), (int)(hc0.Y + 62));
+                    })),
+
+                    // 31. Lattice hover intro · Aero 暗夜 Sessions：左轨「会话」高亮 + 实时状态浮动介绍卡
+                    Tuple.Create("31-hover-intro-nav-dark.png", (Action)(() =>
+                    {
+                        f.modal = ""; f.CloseTransient();
+                        Theme.Skin = SkinMode.AeroDark;
+                        f.eng.SwitchSpace(localSp.Id); f.SyncGroupsWithSpace(localSp.Id);
+                        f.Navigate("sessions");
+                        f.rightDock = "bot"; f.botDockTab = 0; f.rightDockWidth = 320; f.listCollapsed = false;
+                        f.chatScrollBottom = 99999f; f.dockChatScrollBottom = 99999f;
+                        shotMouse[0] = new Point(29, 72 + 64 + 55 + 25); // 左轨第 2 项 Sessions 的中心
+                    })),
+
+                    // 32. Lattice deconstruct：页面入场中段（网格骨架向中线收缩、交点沉淀为格点；固定进度保证可复现）
+                    Tuple.Create("32-lattice-deconstruct.png", (Action)(() =>
+                    {
+                        f.modal = ""; f.CloseTransient();
+                        Theme.Skin = SkinMode.AeroWarm;
+                        f.eng.SwitchSpace(localSp.Id); f.SyncGroupsWithSpace(localSp.Id);
+                        f.rightDock = "bot"; f.botDockTab = 0; f.rightDockWidth = 330;
+                        f.Navigate("chats");
+                        Channel hc32 = f.CurrentBotChannel(); f.selectedChannelId = hc32.Id;
+                        hc32.Messages.Clear();
+                        f.chatScrollBottom = 99999f; f.dockChatScrollBottom = 99999f;
+                        SetPriv(f, "debugDeconstructOverride", 0.44f);
+                    })),
                 };
 
                 foreach (var s in shots)
                 {
                     try
                     {
+                        shotMouse[0] = new Point(-500, -500);
                         f.SuppressMouseInputForCapture = true;
+                        try { SetPriv(f, "debugDeconstructOverride", -1f); } catch { }
                         s.Item2();
-                        try { SetPriv(f, "mousePos", new Point(-500, -500)); } catch { }
+                        try { SetPriv(f, "pageEnterTick", 0); SetPriv(f, "introHoverKey", ""); SetPriv(f, "introHoverSince", 0); SetPriv(f, "mousePos", shotMouse[0]); } catch { }
                         if (!f.showPalette) f.ActiveControl = null;
                         foreach (TextBox mb in (TextBox[])GetPriv(f, "modalBoxes")) if (mb != null) mb.SelectionLength = 0;
                         f.Refresh();

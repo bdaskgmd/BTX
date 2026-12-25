@@ -1,5 +1,5 @@
 ﻿=== BTX Gen-1 Core Rules & State Machine SelfTest ===
-Time: 2026-12-23 20:32:54
+Time: 2026-12-25 18:27:51
 PASS SeedData 预置三种 Host 空间（本机 Local / 协作空间 / 远端 SSH 空间）
 PASS 空间属性正确（SSH 无聊天，协作 IsCollab=true）
 PASS New 界面本机空间可用 Bot Chat
@@ -90,5 +90,5 @@ PASS tool_use 生成工具卡且 user/tool_result 正确回填状态（ArrayList
 PASS Slot.Current 放置会话后重绘不被跨空间防御误删（null SpaceId 自动规范化）
 PASS 非 Git 目录 RunGitStatusReadOnly 清空残留 CurrentBranch 与 ActiveFolderIsGit
 PASS Classic 非协作空间打开 Chat：直接开 Sessions 并弹规则说明层（无聊天框）
-PASS ProbeAllPathTools 带缓存且不阻塞主线程 (first=307ms, cached=0ms)
+PASS ProbeAllPathTools 带缓存且不阻塞主线程 (first=258ms, cached=0ms)
 RESULT: ALL PASS (failures=0)

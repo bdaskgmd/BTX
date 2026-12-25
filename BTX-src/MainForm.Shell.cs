@@ -965,6 +965,7 @@ namespace BTX
                 Kit.Text(g, tabs[i], tr, Theme.F(8.4f, on ? FontStyle.Bold : FontStyle.Regular), on ? (Theme.Dark ? Color.White : Theme.Accent) : Theme.Sub, StringAlignment.Center, StringAlignment.Center, false, false);
                 int capI = i;
                 RegHit(tr, "botdock-tab-" + i, () => { botDockTab = capI; pageScroll = 0; }, tabs[i] == "对话" ? "与当前空间的 BTX Bot 对话" : "查看所有派给助手的工作项");
+                RegIntro(tr, "botdock-tab-" + i, i == 0 ? "bot" : "items", i == 0 ? "对话 · 与 BTX Bot" : "助手工作项", "右侧伴随栏", i == 0 ? "在当前空间直接和 BTX Bot 对话：真实 AI 大脑理解意图、回复、拆单派单或创建定时自动化。" : "查看所有派给助手的工作项：进度、状态与结果回流一列掌握。", "", i == 0 ? ("当前频道：" + (CurrentBotChannel() != null ? CurrentBotChannel().Name : "—")) : ("共 " + eng.VisibleWorkItems().Count + " 项 · 待你处理 " + NeedsYouCount), i == 0 ? Theme.Accent : Theme.MetroTeal);
             }
             RectangleF closeB = new RectangleF(r.Right - 36, r.Y + 10, 26, 24);
             Gfx.Icon(g, "close", closeB.X + 13, closeB.Y + 12, 12, Theme.Sub);
@@ -1387,6 +1388,13 @@ namespace BTX
         public void DrawAgentsHubBody(Graphics g, RectangleF r)
         {
             string[] tabs = { "Agents · 全局账号绑定", "Models · 模型与强度", "Plugins · 命令行工具", "AI 大脑 · 真实调度" };
+            string[] tabDescs =
+            {
+                "按 Agent 全局生效的账号与凭据检测：只读检测 ~/.claude 与 ~/.codex/auth.json，不上传、不读取密钥内容。",
+                "Claude Code / Codex 的模型别名、Effort 与切换时机：空闲时改模型，下一次发送重启长驻进程并按 --resume 续接上下文。",
+                "实时探测 PATH 上的命令行工具（claude / codex / git / node / python 等）与版本，缺失不影响 BTX 其他功能。",
+                "BTX Bot 的真实调度大脑：运行模式、OpenAI 兼容 / Anthropic API、Claude Code / Codex 一次性结构化调用与真实测试连接。"
+            };
             for (int i = 0; i < 4; i++)
             {
                 float tabW = (r.Width - 18) / 4f;
@@ -1396,6 +1404,7 @@ namespace BTX
                 Kit.Text(g, tabs[i], tr, Theme.F(8.4f, FontStyle.Bold), on ? Color.White : Theme.Sub, StringAlignment.Center);
                 int cap = i;
                 RegHit(tr, "ah-tab-" + i, () => { agentsHubTab = cap; }, tabs[i]);
+                RegIntro(tr, "ah-tab-" + i, i == 0 ? "members" : (i == 1 ? "grid" : (i == 2 ? "terminal" : "bot")), tabs[i], "Agents Hub · 第 " + (i + 1) + " 个 Tab", tabDescs[i], "", on ? "当前打开" : "点击切换 Tab", i == 3 ? Theme.MetroTeal : Theme.Accent, "点击切换", true);
             }
             float y = r.Y + 40;
             RectangleF body = new RectangleF(r.X, y, r.Width, r.Bottom - y - 42);
@@ -1563,6 +1572,7 @@ namespace BTX
                 Kit.Text(g, modeNames[i], pr, Theme.F(8.2f, on ? FontStyle.Bold : FontStyle.Regular), on ? Color.White : Theme.Sub, StringAlignment.Center);
                 string mid = modeIds[i];
                 string mtip = modeTips[i];
+                RegIntro(pr, "ai-mode-" + mid, "spark", modeNames[i], "AI 大脑 · 运行模式", mtip, "", on ? "当前生效" : "点击切换（下一条 Bot 消息生效）", Theme.Accent, "点击切换模式", true);
                 RegHit(pr, "ai-mode-" + mid, () =>
                 {
                     AiConfig curAi = eng.State.Ai ?? (eng.State.Ai = new AiConfig());
@@ -1594,6 +1604,7 @@ namespace BTX
                 Kit.DrawRR(g, cr, 14, on ? Theme.MetroTeal : Theme.Border, 1f);
                 Kit.Text(g, cliNames[i], cr, Theme.F(8.2f, on ? FontStyle.Bold : FontStyle.Regular), on ? Color.White : Theme.Sub, StringAlignment.Center);
                 string engName = cliEngines[i];
+                RegIntro(cr, "ai-cli-" + i, "terminal", cliNames[i], "AI 大脑 · 本机 CLI 引擎", "一次性结构化调用（不写入任何会话历史），复用本机已登录账号：" + (i == 0 ? "claude -p --output-format json --json-schema" : "codex exec --ephemeral --output-schema") + "。", "", on ? "当前引擎" : "点击切换引擎", Theme.MetroTeal, "点击切换引擎", true);
                 RegHit(cr, "ai-cli-" + i, () =>
                 {
                     AiConfig curAi = eng.State.Ai ?? (eng.State.Ai = new AiConfig());

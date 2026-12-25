@@ -949,6 +949,14 @@ namespace BTX
             Gfx.Shadow(g, m, 16);
             Kit.FillRR(g, m, 8, Theme.Panel);
             Kit.DrawRR(g, m, 8, Color.FromArgb(70, 120, 186), 1.5f);
+            // 格点取景框 + 弹窗入场：网格骨架解构（截图模式关闭以保证稳定画面）
+            Lattice.Brackets(g, m, Color.FromArgb(170, 150, 206, 255), 16f, 1.8f, -6f);
+            if (modal != modalAnimSeen) { modalAnimSeen = modal; modalEnterTick = Environment.TickCount; }
+            if (!SuppressMouseInputForCapture)
+            {
+                float mp = (Environment.TickCount - modalEnterTick) / 640f;
+                if (mp > 0f && mp < 1f) Lattice.Deconstruct(g, new RectangleF(m.X + 2, m.Y + 2, m.Width - 4, m.Height - 4), mp, Theme.Accent);
+            }
 
             // Aero glossy blue glass titlebar
             RectangleF hdr = new RectangleF(m.X + 1, m.Y + 1, m.Width - 2, 40);
@@ -966,6 +974,7 @@ namespace BTX
             Kit.DrawRR(g, new RectangleF(closeBtn.X + 1, closeBtn.Y + 1, closeBtn.Width - 2, closeBtn.Height - 2), 11, Color.FromArgb(150, 255, 230, 210), 1f);
             Gfx.Icon(g, "close", closeBtn.X + 13, closeBtn.Y + 13, 12, Color.White);
             RegHit(closeBtn, "modal-close-x", CloseTransient, "关闭 (Esc)");
+            RegIntro(closeBtn, "modal-close-x", "close", "关闭对话框", "Esc", "关闭当前对话框并返回工作台；未提交的输入不会保存。", "Esc", "", Theme.MetroCoral, "点击关闭", true);
 
             RectangleF body = new RectangleF(m.X + 22, hdr.Bottom + 12, m.Width - 44, m.Height - 64);
 

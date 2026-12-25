@@ -120,6 +120,13 @@ namespace BTX
         public string toastText = "";
         private int toastUntil = 0;
 
+        // Lattice 动效：页面切换入场（网格骨架解构）、弹窗入场；截图时可用 debugDeconstructOverride 固定进度
+        public int pageEnterTick = 0;
+        public float debugDeconstructOverride = -1f;
+        public int modalEnterTick = 0;
+        private string modalAnimSeen = "";
+        public RectangleF lastHeroCard0Rect = RectangleF.Empty;
+
         // Scroll positions (bottom-anchored for chats/transcripts)
         public float listScroll = 0f, listScrollMax = 0f;
         public float chatScrollBottom = 99999f, dockChatScrollBottom = 0f, transcriptScrollBottom = 0f;
@@ -566,6 +573,7 @@ namespace BTX
         protected override void OnMouseLeave(EventArgs e)
         {
             base.OnMouseLeave(e);
+            if (SuppressMouseInputForCapture) return; // 截图模式：保留注入的悬停坐标，避免 WM_MOUSELEAVE 清掉浮动介绍
             mousePos = new Point(-100, -100);
         }
 
@@ -706,6 +714,7 @@ namespace BTX
                 navBack.Push(page); navForward.Clear();
             }
             page = newPage;
+            pageEnterTick = Environment.TickCount;
             listScroll = 0; pageScroll = 0;
             showMetro = false; showStart = false; charmsMode = ""; showPalette = false; menuItems = null;
             if (newPage == "members" && membersTab == "new") { formName = ""; formJob = ""; }
@@ -715,13 +724,13 @@ namespace BTX
         private void GoBack()
         {
             if (navBack.Count == 0) { Toast("没有更早的访问记录"); return; }
-            navForward.Push(page); page = navBack.Pop(); CloseTransient(); Invalidate();
+            navForward.Push(page); page = navBack.Pop(); pageEnterTick = Environment.TickCount; CloseTransient(); Invalidate();
         }
 
         private void GoForward()
         {
             if (navForward.Count == 0) { Toast("没有更晚的访问记录"); return; }
-            navBack.Push(page); page = navForward.Pop(); CloseTransient(); Invalidate();
+            navBack.Push(page); page = navForward.Pop(); pageEnterTick = Environment.TickCount; CloseTransient(); Invalidate();
         }
 
         public void TogglePalette()
@@ -789,6 +798,7 @@ namespace BTX
             g.SetClip(new RectangleF(0, 0, Width, Height), System.Drawing.Drawing2D.CombineMode.Replace);
             Gfx.Smooth(g);
             hitRegions.Clear();
+            pendingIntro = null;
             ResetBoxVisibilityFlags();
             ResetShellBoxFlags();
 
@@ -825,13 +835,18 @@ namespace BTX
             g.ResetTransform();
             DrawOverlays(g);
 
+            // 格点悬浮介绍层（组件清晰表现 + 浮动介绍卡）
+            g.ResetClip();
+            g.ResetTransform();
+            DrawHoverIntro(g);
+
             // Toast
             g.ResetClip();
             g.ResetTransform();
             if (Environment.TickCount < toastUntil && !string.IsNullOrEmpty(toastText)) DrawToastWithUndo(g);
 
             // Native Win7-style tooltip
-            if (!suppressTooltips && !string.IsNullOrEmpty(hoverTip) && menuItems == null && modal == "" && Environment.TickCount - hoverTipSince > 650 && hoverTipSince > 0)
+            if (!suppressTooltips && !string.IsNullOrEmpty(hoverTip) && hoveredIntro == null && menuItems == null && modal == "" && Environment.TickCount - hoverTipSince > 650 && hoverTipSince > 0)
             {
                 Font hf = Theme.F(8.5f);
                 float tw = Math.Min(380, Gfx.Measure(g, hoverTip, hf).Width + 18);
@@ -877,6 +892,7 @@ namespace BTX
             Kit.Text(g, sp.Name, new RectangleF(spChip.X + 24, spChip.Y, spChip.Width - 44, spChip.Height), Theme.F(8.5f), Theme.Ink);
             Gfx.Icon(g, "chevD", spChip.Right - 12, spChip.Y + 11, 10, Theme.Sub);
             RegHit(spChip, "title-space", () => OpenSpaceMenu(spChip), "切换 Host / 空间（本机、协作、云端）");
+            RegIntro(spChip, "title-space", "home", "空间切换 · " + sp.Name, "标题栏 · Host", "切换 Host / 空间（本机、协作、云端）。每个空间拥有独立的会话、频道、成员与自动化。", "", "当前：" + sp.Name + " · " + (sp.IsCollab ? "协作空间" : (sp.Kind == "SSH" ? "SSH 空间" : "个人空间")) + " · 成员 " + sp.MemberCount + " 人");
 
             // Turn Island at top center (Mira signature, Aero glass pill)
             if (eng.State.TurnIslandVisible)
@@ -893,6 +909,7 @@ namespace BTX
                 Gfx.Mascot(g, new RectangleF(turnIslandRect.X + 7, turnIslandRect.Y + 4, 17, 16), tState);
                 Kit.Text(g, label, new RectangleF(turnIslandRect.X + 29, turnIslandRect.Y, turnIslandRect.Width - 36, turnIslandRect.Height), lf, NeedsYouCount > 0 ? Color.FromArgb(168, 90, 0) : Theme.Ink);
                 RegHit(turnIslandRect, "turn-island", () => { showTurnIsland = !showTurnIsland; showNotifications = false; showCalendar = false; }, "Turn Island · 查看并直接回答进行中的 Agent", null, false);
+                RegIntro(turnIslandRect, "turn-island", "spark", "Turn Island · 进行中", "实时运行状态", "汇总正在运行的 Agent 与「待你回答」的会话；点击展开面板，可直接回答问题或让 Agent 继续。", "", label);
             }
             else turnIslandRect = RectangleF.Empty;
 
@@ -937,6 +954,8 @@ namespace BTX
             DrawRoundGlassCircle(g, fwdRect, "forward", navForward.Count > 0);
             RegHit(backRect, "nav-back", GoBack, "返回上一页");
             RegHit(fwdRect, "nav-fwd", GoForward, "前进到下一页");
+            RegIntro(backRect, "nav-back", "back", "返回", "历史导航", "回到上一页；页面切换会播放「网格骨架 → 格点」的入场解构动画。", "", navBack.Count > 0 ? ("可返回 " + navBack.Count + " 步") : "没有更早的访问记录");
+            RegIntro(fwdRect, "nav-fwd", "forward", "前进", "历史导航", "前进到下一页（返回后可用）。", "", navForward.Count > 0 ? ("可前进 " + navForward.Count + " 步") : "没有可前进的记录");
 
             // Address bar with breadcrumb segments (Win7 Explorer style)
             float rightReserve = 350;
@@ -962,12 +981,14 @@ namespace BTX
                 MenuOption.Of("Members · 成员与助手", "members", "", () => Navigate("members")),
                 MenuOption.Of("Automations · 自动化", "auto", "", () => Navigate("automations"))
             }), "点击跳转到任意工作台页面");
+            RegIntro(addrBarRect, "addr-bar", "home", "地址栏 · 面包屑", "当前路径", "显示 BTX 空间 → 空间名 → 当前页面；点击可直接跳转到任意工作台页面。", "", "当前：" + eng.CurrentSpace.Name + " / " + PageTitle(page), null, "点击打开页面跳转菜单");
 
             // Refresh button
             refreshRect = new RectangleF(addrBarRect.Right + 5, 40, 28, 26);
             if (Hov(refreshRect)) Kit.DrawRR(g, refreshRect, 4, Color.FromArgb(140, 190, 235), 1f);
             Gfx.Icon(g, "refresh", refreshRect.X + 14, refreshRect.Y + 13, 14, Theme.Sub);
             RegHit(refreshRect, "refresh", () => { eng.LoadFolder(eng.ActiveFolder); Toast("已刷新当前工作区目录与状态"); }, "刷新列表");
+            RegIntro(refreshRect, "refresh", "refresh", "刷新当前工作区", "工作区文件与 Git 状态", "重新读取当前工作目录文件树，并刷新真实 git 状态。", "", "当前工作区：" + eng.ActiveFolder);
 
             // Top search box (opens Command Palette)
             float sx = addrBarRect.Right + 40;
@@ -978,12 +999,14 @@ namespace BTX
             Kit.Text(g, "搜索会话、消息或命令…", new RectangleF(topSearchRect.X + 26, topSearchRect.Y, topSearchRect.Width - 88, 26), Theme.F(8.5f), Theme.Dim);
             Gfx.Pill(g, topSearchRect.Right - 58, topSearchRect.Y + 4, "Ctrl+K", Theme.PanelAlt, Theme.Sub, Color.Empty, Theme.FL(7.8f));
             RegHit(topSearchRect, "top-search", TogglePalette, "打开命令面板（等待你处理的会话优先）");
+            RegIntro(topSearchRect, "top-search", "search", "命令面板 · 全局搜索", "搜索与跳转", "搜索页面、空间、频道、会话正文与命令；等待你处理的会话优先排序，回车直达。", "Ctrl+K", "当前空间 " + eng.CurrentSpace.Name + " · " + eng.VisibleSessions().Count + " 个会话可检索");
 
             // Charms quick trigger on far right of address bar (Win8 hint)
             RectangleF charmsBtn = new RectangleF(Width - 38, 39, 28, 28);
             if (Hov(charmsBtn) || charmsMode != "") Kit.Win7Selection(g, charmsBtn, false);
             Gfx.Icon(g, "gear", charmsBtn.X + 14, charmsBtn.Y + 14, 15, charmsMode != "" ? Theme.Accent : Theme.Sub);
             RegHit(charmsBtn, "charms-trigger", () => { charmsMode = charmsMode == "" ? "settings" : ""; CloseOtherPopups(); }, "Win8 超级按钮栏 Charms（搜索 / 共享 / 开始 / 设备 / 设置）", null, false);
+            RegIntro(charmsBtn, "charms-trigger", "gear", "Charms · 超级按钮栏", "Win8 快捷栏", "Win8 风格的右侧 Charms：搜索 / 共享 / 开始 / 设备 / 设置 五个入口，从屏幕右缘滑出。", "F8", "当前皮肤：" + (Theme.Dark ? "Aero 暗夜" : (Theme.Flat ? "Metro 纯色" : "Aero 暖白")));
         }
 
         private void CloseOtherPopups()
@@ -1035,6 +1058,7 @@ namespace BTX
                 using (SolidBrush b = new SolidBrush(Color.FromArgb(26, 52, 98))) g.FillRectangle(b, rail);
             }
             Kit.Line(g, 57.5f, rail.Y, 57.5f, rail.Bottom, Color.FromArgb(110, 120, 180, 245), 1f);
+            Lattice.RailDeco(g, rail, true);
 
             SpaceInfo sp = eng.CurrentSpace;
             // 1. 顶部空间图标 → 空间菜单
@@ -1048,6 +1072,7 @@ namespace BTX
             Gfx.FillEllipse(g, dotR.X + 1, dotR.Y + 1, dotR.Width - 2, dotR.Height - 2, Color.White);
             Gfx.FillEllipse(g, dotR.X + 3, dotR.Y + 3, dotR.Width - 6, dotR.Height - 6, dotCol);
             RegHit(spaceAv, "rail-space", () => OpenSpaceMenuNew(spaceAv), "当前空间：" + sp.Name + "（点击打开空间菜单：切换空间 / Space settings / Make it a collab space）");
+            RegIntro(spaceAv, "rail-space", "home", "空间 · " + sp.Name, "左侧轨道 · 空间切换", "点击打开空间菜单：切换空间、Space settings、开启协作空间。不同空间拥有独立的会话、频道与成员。", "", "类型：" + (sp.IsCollab ? "协作空间" : (sp.Kind == "SSH" ? "SSH 空间" : "个人空间")) + " · 成员 " + sp.MemberCount + " 人");
 
             string[] ids = { "chats", "sessions", "items", "library", "workspaces", "members", "automations" };
             string[] icons = { "chat", "sessions", "items", "library", "git", "members", "auto" };
@@ -1091,6 +1116,50 @@ namespace BTX
                     if (id == "chats") TryOpenChatRespectingRules("page");
                     else Navigate(id);
                 }, chatBlocked ? lbl + "（当前空间无聊天：点击了解规则）" : (lbl + " · " + PageTitle(id)));
+                string iDesc, iLive, iShort = "";
+                string iTitle;
+                switch (id)
+                {
+                    case "chats":
+                        iTitle = "消息 · Chats";
+                        iDesc = "BTX Bot 与各频道的消息流。给 Bot 发一句话，真实 AI 大脑会先理解意图，再决定直接回复、拆单派给助手或创建定时自动化。";
+                        iShort = "Ctrl+1";
+                        iLive = chatBlocked ? "当前空间没有聊天（点击查看规则）" : ("未读 " + eng.VisibleChannels().Sum(c => c.Unread) + " 条 · " + eng.VisibleChannels().Count + " 个频道");
+                        break;
+                    case "sessions":
+                        iTitle = "会话 · Sessions";
+                        iDesc = "并行会话舞台：多窗格同时驾驶真实的 Claude Code / Codex CLI 会话，支持分屏、Group 分组与 Turn Island 待你回答。";
+                        iShort = "Ctrl+2";
+                        iLive = "会话 " + eng.VisibleSessions().Count + " 个 · 运行中 " + RunningCount + " · 待你回答 " + NeedsYouCount;
+                        break;
+                    case "items":
+                        iTitle = "工作项 · Work items";
+                        iDesc = "按目标归组的工作项。AI 大脑派单后，在此追踪每个任务的进度、状态与结果回流。";
+                        iShort = "Ctrl+3";
+                        iLive = "共 " + eng.VisibleWorkItems().Count + " 项 · 待你处理 " + NeedsYouCount + " 项";
+                        break;
+                    case "library":
+                        iTitle = "资料库 · Library";
+                        iDesc = "成果归档：Bot 与助手交付的文档、笔记与导出成果，支持 Metro 磁贴与 Win7 详细信息两种视图。";
+                        iLive = "资料 " + eng.State.Library.Count + " 份";
+                        break;
+                    case "workspaces":
+                        iTitle = "工作区 · Workspaces";
+                        iDesc = "浏览工作区文件、查看真实 git diff 与提交历史，并用真实 git 命令提交。";
+                        iLive = "当前工作区：" + eng.ActiveFolder;
+                        break;
+                    case "members":
+                        iTitle = "成员 · Members";
+                        iDesc = "管理成员与助手名册：职责、执行器、模型与专长——AI 大脑派单时按这份名册选择助手。";
+                        iLive = "成员 " + (eng.State.MembersRoster != null ? eng.State.MembersRoster.Count : 0) + " 人 · 助手 " + (eng.State.Assistants != null ? eng.State.Assistants.Count : 0) + " 位";
+                        break;
+                    default:
+                        iTitle = "自动化 · Automations";
+                        iDesc = "定时任务：按计划自动开启真实 Agent 会话；AI 大脑以 schedule 意图创建的自动化也会出现在这里。";
+                        iLive = "共 " + eng.State.Automations.Count + " 条 · 已启用 " + eng.State.Automations.Count(a => a.Enabled) + " 条";
+                        break;
+                }
+                RegIntro(r, "rail-" + id, ic, iTitle, "导航 · 左侧轨道", iDesc, iShort, iLive, null, chatBlocked ? "点击了解聊天规则" : "点击打开");
                 y += 55;
             }
 
@@ -1101,6 +1170,7 @@ namespace BTX
             using (Pen cp = new Pen(Color.FromArgb(200, 230, 255), 1.2f)) g.DrawEllipse(cp, me.X + 1, me.Y + 1, me.Width - 2, me.Height - 2);
             Gfx.FillEllipse(g, me.Right - 10, me.Bottom - 10, 9, 9, meName == "观察员访客" ? Color.FromArgb(235, 170, 50) : Color.FromArgb(56, 196, 104));
             RegHit(me, "rail-me", () => OpenAvatarMenuNew(new RectangleF(me.X, me.Top - 10, me.Width, me.Height)), "账户与空间菜单（当前身份：" + meName + " · " + eng.CurrentMemberRole() + "）：Agents / Models / Plugins / Usage / Appearance / Get started / 身份切换");
+            RegIntro(me, "rail-me", "members", "账户 · " + meName, "身份与菜单", "账户与身份菜单：Agents / Models / Plugins / AI 大脑 / Usage / Appearance / Get started 与身份切换（观察员访客受权限规则限制）。", "", "当前身份：" + eng.CurrentMemberRole() + " · " + meName, Theme.MetroTeal);
         }
 
         // ---------------- Right tool rail ----------------
@@ -1112,6 +1182,7 @@ namespace BTX
             if (!Theme.Flat) Kit.FillGrad(g, r, 0, Theme.Dark ? Color.FromArgb(34, 38, 48) : Color.FromArgb(246, 249, 253), Theme.Dark ? Color.FromArgb(26, 30, 40) : Color.FromArgb(230, 238, 248));
             else using (SolidBrush b = new SolidBrush(Color.FromArgb(235, 240, 248))) g.FillRectangle(b, r);
             Kit.Line(g, r.X, r.Y, r.X, r.Bottom, Theme.Border, 1f);
+            Lattice.RailDeco(g, r, false);
 
             SpaceInfo sp = eng.GetCurrentSpace();
             float y = r.Y + 10;
@@ -1145,6 +1216,7 @@ namespace BTX
                 }
                 pageScroll = 0;
             }, page == "sessions" ? "Robot · BTX Bot 伴随对话列（当前页为 Sessions）" : "Robot · 派给助手的工作项列表（当前不在 Sessions 页）");
+            RegIntro(botR, "rrail-bot", "bot", "Robot · BTX Bot", "右侧轨道 · 伴随栏", page == "sessions" ? "打开伴随对话列，在 Sessions 页直接和 BTX Bot 对话：真实 AI 大脑理解意图、回复或派单。" : "打开派给助手的工作项列表，追踪每个任务的进度与结果回流。", "", "待你回答 " + nNeedsYou + " · 运行中 " + RunningCount);
             y += 46;
 
             // 2) Overview
@@ -1153,6 +1225,7 @@ namespace BTX
             DrawRightRailBtnBg(g, ovR, ovOn);
             Gfx.Icon(g, "grid", ovR.X + 19, ovR.Y + 20, 19, ovOn ? Color.White : Theme.Sub);
             RegHit(ovR, "rrail-overview", () => { rightDock = ovOn ? "none" : "overview"; pageScroll = 0; }, "概览 Overview（按空间统计会话、槽位与并发）");
+            RegIntro(ovR, "rrail-overview", "grid", "Overview · 空间概览", "右侧轨道 · 统计", "按空间统计会话、槽位、并发与运行状态，一眼看清当前 High-level 概况。", "", "会话 " + eng.VisibleSessions().Count + " 个 · 运行中 " + RunningCount);
             y += 46;
 
             // 3) Remote desktop · Running pages（有本地监听开发端口时带绿点提示）
@@ -1176,6 +1249,7 @@ namespace BTX
                 using (SolidBrush gb = new SolidBrush(Color.FromArgb(50, 200, 110))) g.FillEllipse(gb, pgR.Right - 12, pgR.Y + 4, 9, 9);
             }
             RegHit(pgR, "rrail-pages", () => { rightDock = pgOn ? "none" : "pages"; pageScroll = 0; }, "Remote desktop · Running pages（实时探测本机监听网页端口并可在浏览器打开）");
+            RegIntro(pgR, "rrail-pages", "monitor", "Running pages · 本机页面", "右侧轨道 · 实时探测", "实时探测本机监听中的开发端口（3000 / 5173 / 8000 …），并可一键在浏览器中打开。", "", cachedPagePortCount > 0 ? ("检测到 " + cachedPagePortCount + " 个监听端口") : "未检测到常见开发端口");
             y += 46;
 
             // 4) Get started —— 仅未完成且未点 Later 时显示（条件入口）
@@ -1188,15 +1262,20 @@ namespace BTX
                 Kit.FillRR(g, new RectangleF(gsR.Right - 14, gsR.Y + 2, 15, 15), 7, Theme.MetroAmber);
                 Kit.Text(g, (3 - eng.State.GetStartedStep).ToString(), new RectangleF(gsR.Right - 14, gsR.Y + 2, 15, 15), Theme.FL(7.2f, FontStyle.Bold), Color.White, StringAlignment.Center);
                 RegHit(gsR, "rrail-getstarted", () => { Navigate("getstarted"); }, "Get started 新手引导（剩余 " + (3 - eng.State.GetStartedStep) + " 步；点 Later 后隐藏此图标）");
+                RegIntro(gsR, "rrail-getstarted", "spark", "Get started · 新手引导", "右侧轨道 · 条件入口", "三步上手 BTX：认识工作台、创建空间、驾驶第一个真实会话。完成后此图标自动隐藏。", "", "剩余 " + (3 - eng.State.GetStartedStep) + " 步", Theme.MetroAmber);
             }
 
             // ---- 下半固定沉底四入口（顺序固定：Credit / Notifications / Appearance / Feedback）----
             float baseY = r.Bottom - 12 - 4 * 42;
             Kit.Line(g, r.X + 10, baseY - 9, r.Right - 10, baseY - 9, Theme.Dark ? Color.FromArgb(70, 90, 120) : Color.FromArgb(204, 218, 236), 1f);
-            DrawRightUtil(g, new RectangleF(r.X + 6, baseY, 38, 34), "coin", "Credit · 额度与用量（三额度源 / 真实消耗 / 预算上限）", () => { rightDock = rightDock == "credit" ? "none" : "credit"; }, 0, rightDock == "credit");
-            DrawRightUtil(g, new RectangleF(r.X + 6, baseY + 42, 38, 34), "bell", "Notifications · 通知中心（点击条目跳转对应会话并标记已读）", () => { bool want = !showNotifications; CloseTransient(); showNotifications = want; }, eng.Notices.Count(n => !n.Read), showNotifications);
-            DrawRightUtil(g, new RectangleF(r.X + 6, baseY + 84, 38, 34), "brush", "Appearance · 外观（首项切换 New / Classic 界面，切换材质与皮肤）", () => OpenAppearanceMenuNew(new RectangleF(r.X - 218, baseY + 60, 210, 34)), 0, false);
-            DrawRightUtil(g, new RectangleF(r.X + 6, baseY + 126, 38, 34), "feedback", "Feedback · 提交产品反馈（真实写入本机 ~/.btx/feedback 目录文件，支持打开所在目录）", () => { CloseTransient(); modal = "feedback"; }, 0, modal == "feedback");
+            DrawRightUtil(g, new RectangleF(r.X + 6, baseY, 38, 34), "coin", "Credit · 额度与用量（三额度源 / 真实消耗 / 预算上限）", () => { rightDock = rightDock == "credit" ? "none" : "credit"; }, 0, rightDock == "credit",
+                "Credit · 额度与用量", "查看三种额度源、真实消耗与预算上限；切换 New / Classic 不改变额度源。", "当前：" + eng.State.CreditMode + " · 余额 " + eng.State.CreditBalance, "点击打开额度面板");
+            DrawRightUtil(g, new RectangleF(r.X + 6, baseY + 42, 38, 34), "bell", "Notifications · 通知中心（点击条目跳转对应会话并标记已读）", () => { bool want = !showNotifications; CloseTransient(); showNotifications = want; }, eng.Notices.Count(n => !n.Read), showNotifications,
+                "Notifications · 通知中心", "查看工作项回流、权限确认与自动化执行结果；点击条目跳转对应会话并标记已读。", eng.Notices.Count(n => !n.Read) > 0 ? ("未读 " + eng.Notices.Count(n => !n.Read) + " 条 · 共 " + eng.Notices.Count + " 条") : ("全部已读 · 共 " + eng.Notices.Count + " 条"), "点击打开通知中心");
+            DrawRightUtil(g, new RectangleF(r.X + 6, baseY + 84, 38, 34), "brush", "Appearance · 外观（首项切换 New / Classic 界面，切换材质与皮肤）", () => OpenAppearanceMenuNew(new RectangleF(r.X - 218, baseY + 60, 210, 34)), 0, false,
+                "Appearance · 外观", "首项切换 New / Classic 界面，并可切换材质、皮肤与强调色；当前皮肤会即时生效并保存。", "当前：" + (Theme.Dark ? "Aero 暗夜" : (Theme.Flat ? "Metro 纯色" : "Aero 暖白")), "点击打开外观菜单");
+            DrawRightUtil(g, new RectangleF(r.X + 6, baseY + 126, 38, 34), "feedback", "Feedback · 提交产品反馈（真实写入本机 ~/.btx/feedback 目录文件，支持打开所在目录）", () => { CloseTransient(); modal = "feedback"; }, 0, modal == "feedback",
+                "Feedback · 产品反馈", "提交产品反馈：真实写入本机 ~/.btx/feedback 目录文件，支持打开所在目录。", "真实落盘 · 本机 ~/.btx/feedback", "点击填写反馈");
         }
 
         private void DrawRightRailBtnBg(Graphics g, RectangleF ir, bool active)
@@ -1210,13 +1289,15 @@ namespace BTX
             else if (Hov(ir)) Kit.Win7Selection(g, ir, true);
         }
 
-        private void DrawRightUtil(Graphics g, RectangleF r, string icon, string tip, Action act, int badge = 0, bool active = false)
+        private void DrawRightUtil(Graphics g, RectangleF r, string icon, string tip, Action act, int badge = 0, bool active = false, string introTitle = null, string introDesc = null, string introLive = "", string introAction = "点击打开")
         {
             bool on = active || Hov(r);
             if (on) Kit.Win7Selection(g, r, active);
             Gfx.Icon(g, icon, r.X + r.Width / 2, r.Y + r.Height / 2, 17, active ? Theme.Accent : Theme.Sub);
             if (badge > 0) Gfx.FillEllipse(g, r.Right - 10, r.Y + 2, 8, 8, Color.FromArgb(228, 78, 58));
             RegHit(r, "rutil-" + icon, act, tip);
+            if (introTitle != null)
+                RegIntro(r, "rutil-" + icon, icon, introTitle, "右侧轨道 · 固定入口", introDesc, "", introLive, icon == "coin" ? Theme.MetroAmber : (icon == "bell" ? Theme.MetroCoral : (icon == "brush" ? Theme.MetroPurple : Theme.MetroTeal)), introAction);
         }
 
         // ---------------- Win7 Superbar (taskbar + orb + peek + tray) ----------------
@@ -1234,12 +1315,14 @@ namespace BTX
             startOrbRect = new RectangleF(6, r.Y - 3, 48, 48);
             Gfx.StartOrb(g, startOrbRect, Hov(startOrbRect), showStart);
             RegHit(startOrbRect, "start-orb", () => { showStart = !showStart; CloseOtherPopups(); if (showStart) modalBoxes[1].Clear(); }, "BTX 开始菜单（Win7 风格）");
+            RegIntro(startOrbRect, "start-orb", "start", "开始 · BTX 开始菜单", "Win7 Superbar", "打开 Win7 风格开始菜单：程序列表、搜索框与锁定 / 关机入口。", "", "空间 " + eng.State.Spaces.Count + " 个 · 会话 " + eng.State.Sessions.Count + " 条", Theme.Accent, "点击打开开始菜单");
 
             // Metro Start quick tile button (Win8 bridge on taskbar!)
             metroTaskBtnRect = new RectangleF(58, r.Y + 5, 38, 34);
             DrawTaskButtonGlass(g, metroTaskBtnRect, showMetro || Hov(metroTaskBtnRect), showMetro);
             Gfx.Icon(g, "start", metroTaskBtnRect.X + 19, metroTaskBtnRect.Y + 17, 19, Color.White);
             RegHit(metroTaskBtnRect, "task-metro", () => { showMetro = !showMetro; CloseTransient(false); }, "Metro 开始屏幕 · 动态磁贴 (F12)");
+            RegIntro(metroTaskBtnRect, "task-metro", "start", "Metro 开始屏幕", "Win8 动态磁贴", "Win8 动态磁贴开始屏：会话、工作项与资料库磁贴实时反映真实状态。", "F12", "会话 " + eng.VisibleSessions().Count + " · 工作项 " + eng.VisibleWorkItems().Count, Theme.MetroTeal, "点击打开 Metro 开始屏");
 
             // Task buttons: pinned Sessions pages + open session windows
             taskButtonRects.Clear(); taskButtonSessionIds.Clear();
@@ -1257,6 +1340,7 @@ namespace BTX
                 else Navigate("sessions");
                 CloseTransient(false);
             }, "BTX 主工作台（在会话页点击可切换分组 Group）");
+            RegIntro(mainTask, "task-main", "bot", "主工作台 · " + curPageLabel, "Win7 任务按钮", "回到 Sessions 会话舞台；在会话页点击可在多个 Group 分组间切换。", "", "当前页面：" + PageTitle(page));
             x += mainTask.Width + 5;
 
             int shown = 0;
@@ -1293,6 +1377,7 @@ namespace BTX
             Gfx.Icon(g, "lock", lockChip.X + 13, lockChip.Y + 13, 12, Color.FromArgb(170, 230, 190));
             Kit.Text(g, "数据在本机", new RectangleF(lockChip.X + 22, lockChip.Y, 68, 26), Theme.F(8f), Color.White);
             RegHit(lockChip, "tray-lock", () => { try { System.Diagnostics.Process.Start("explorer.exe", eng.DataDir); } catch (Exception ex) { Toast("无法打开目录：" + ex.Message); } }, "数据只属于你：本机磁盘 " + eng.DataDir + "（点击在资源管理器中打开）");
+            RegIntro(lockChip, "tray-lock", "lock", "数据在本机", "托盘 · 隐私", "所有状态保存于本机磁盘（state.json / ui.cfg / exports），点击在资源管理器中打开数据目录。", "", "数据目录：" + eng.DataDir, Theme.MetroTeal, "点击打开数据目录");
 
             RectangleF creditChip = new RectangleF(lockChip.Right + 5, r.Y + 9, 100, 26);
             DrawTrayPill(g, creditChip);
@@ -1300,15 +1385,18 @@ namespace BTX
             string ct = eng.State.CreditMode == "本机账号" ? "本机账号计费" : ("点数 " + eng.State.CreditBalance);
             Kit.Text(g, ct, new RectangleF(creditChip.X + 25, creditChip.Y, 74, 26), Theme.F(8f), Color.White);
             RegHit(creditChip, "tray-credit", () => modal = "usage", "额度来源：" + eng.State.CreditMode + "（点击管理）");
+            RegIntro(creditChip, "tray-credit", "coin", "额度与计费", "托盘 · Credit", "管理模型额度来源与预算上限，查看真实消耗与剩余额度。", "", "当前：" + eng.State.CreditMode + " · 余额 " + eng.State.CreditBalance, Theme.MetroAmber, "点击管理额度");
 
             // Clock & WiFi (Win7 tray)
             RectangleF wifiR = new RectangleF(creditChip.Right + 6, r.Y + 7, 24, 30);
             Gfx.Icon(g, "wifi", wifiR.X + 12, wifiR.Y + 15, 15, Color.White);
             RegHit(wifiR, "tray-wifi", () => Toast("本机网络正常 · 仅在你选择外部模型时发送模型请求"), "网络与隐私：模型请求只发往你选择的模型");
+            RegIntro(wifiR, "tray-wifi", "wifi", "网络与隐私", "托盘 · 连接", "只在你选择外部模型时向所配置的端点发送请求；不收集、不上传任何凭据。", "", "本机网络连接正常", Theme.MetroTeal, "点击查看说明");
             RectangleF clockR = new RectangleF(wifiR.Right + 2, r.Y + 4, 74, 36);
             Kit.Text(g, DateTime.Now.ToString("HH:mm"), new RectangleF(clockR.X, clockR.Y, clockR.Width, 18), Theme.FL(10f, FontStyle.Bold), Color.White, StringAlignment.Center);
             Kit.Text(g, DateTime.Now.ToString("yyyy/M/d"), new RectangleF(clockR.X, clockR.Y + 16, clockR.Width, 16), Theme.FL(8f), Color.FromArgb(220, 236, 252), StringAlignment.Center);
             RegHit(clockR, "tray-clock", () => { showCalendar = !showCalendar; CloseOtherPopups(); showCalendar = true; }, "日期与时间（点击打开 Win7 日历与小时钟）", null, false);
+            RegIntro(clockR, "tray-clock", "clock", "日期与时间", "托盘 · 时钟", "打开 Win7 风格日历与小时钟。", "", DateTime.Now.ToString("yyyy-MM-dd HH:mm") + " · " + DateTime.Now.ToString("dddd", new System.Globalization.CultureInfo("zh-CN")), Theme.Accent, "点击打开日历");
 
             // Hidden input for start menu search (placed in overlay method)
         }
@@ -1492,6 +1580,7 @@ namespace BTX
                 RectangleF b2 = new RectangleF(b1.Right + 12, card.Bottom - 56, 240, 36);
                 Gfx.Button(g, b2, "返回 Sessions 驾驶会话", Theme.F(8.8f), "normal", Hov(b2), false);
                 RegHit(b2, "stage-block-back", () => Navigate("sessions"));
+                DrawPageEnterLattice(g, r);
                 return;
             }
 
@@ -1507,6 +1596,14 @@ namespace BTX
                 case "getstarted": DrawGetStartedPage(g, r); break;
                 default: DrawSessionsStage(g, r); break;
             }
+            DrawPageEnterLattice(g, r);
+        }
+
+        // 页面切换入场：网格骨架向中线收缩并沉淀为格点（Lattice.Deconstruct）
+        private void DrawPageEnterLattice(Graphics g, RectangleF r)
+        {
+            float pg = debugDeconstructOverride >= 0f ? debugDeconstructOverride : (Environment.TickCount - pageEnterTick) / 760f;
+            if (pg > 0f && pg < 1f) Lattice.Deconstruct(g, r, pg, Theme.Accent);
         }
 
         private void DrawClassicLeftSidebar(Graphics g, RectangleF r)
